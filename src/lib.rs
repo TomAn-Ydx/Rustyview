@@ -4,6 +4,7 @@
 //! and metadata handling is done with pure-Rust crates (`image`,
 //! `kamadak-exif`).
 
+pub mod crop;
 pub mod decode;
 pub mod exif;
 pub mod icons;
@@ -44,6 +45,7 @@ actions!(
         Fullscreen,
         ToggleSlideshow,
         ToggleInfo,
+        CancelCrop,
     ]
 );
 
@@ -92,6 +94,7 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, Fullscreen, toggle_fullscreen);
         forward_action!(&self.root_view, cx, ToggleSlideshow, toggle_slideshow);
         forward_action!(&self.root_view, cx, ToggleInfo, toggle_info);
+        forward_action!(&self.root_view, cx, CancelCrop, cancel_crop);
 
         cx.bind_keys([
             // Navigation.
@@ -117,6 +120,8 @@ impl RustyviewApp {
             KeyBinding::new("s", ToggleSlideshow, None),
             KeyBinding::new("i", ToggleInfo, None),
             KeyBinding::new("f11", Fullscreen, None),
+            // Crop editing.
+            KeyBinding::new("escape", CancelCrop, None),
             // App.
             KeyBinding::new("ctrl-o", OpenFolder, None),
             KeyBinding::new("ctrl-q", Quit, None),

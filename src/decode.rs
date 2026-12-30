@@ -25,9 +25,14 @@ pub struct DecodeRequest {
     pub rotation: u16,
     /// Mirror the image horizontally.
     pub flip_horizontal: bool,
+    /// Mirror the image vertically.
+    pub flip_vertical: bool,
     /// If set, the longest side is downscaled to at most this many pixels.
     /// Used for thumbnails and the info panel preview.
     pub max_dimension: Option<u32>,
+    /// Bumped when a file is overwritten, so the asset cache does not keep
+    /// serving the pre-edit pixels.
+    pub generation: u64,
 }
 
 /// Decode an image from disk. Blocking; call from a background thread.
@@ -52,6 +57,9 @@ pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
             buffer = rotate(&buffer, request.rotation);
             if request.flip_horizontal {
                 buffer = imageops::flip_horizontal(&buffer);
+            }
+            if request.flip_vertical {
+                buffer = imageops::flip_vertical(&buffer);
             }
             if let Some(max_dimension) = request.max_dimension {
                 buffer = downscale(buffer, max_dimension);
@@ -96,6 +104,9 @@ pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
     buffer = rotate(&buffer, request.rotation);
     if request.flip_horizontal {
         buffer = imageops::flip_horizontal(&buffer);
+    }
+    if request.flip_vertical {
+        buffer = imageops::flip_vertical(&buffer);
     }
     Ok(buffer)
 }
@@ -159,7 +170,9 @@ mod tests {
             path: file,
             rotation: 0,
             flip_horizontal: false,
+            flip_vertical: false,
             max_dimension: None,
+            generation: 0,
         };
         let render_image = decode(&request).unwrap();
         assert_eq!(

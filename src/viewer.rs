@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, ValueMapping};
 
+use crate::crop::{self, CropRect, CropState, Handle as CropHandle, Ratio};
 use crate::decode::{self, DecodeRequest};
 use crate::exif::{self, ImageInfo};
 use crate::icons;
@@ -89,6 +90,26 @@ struct DragState {
     pan_start: gpui::Point<gpui::Pixels>,
 }
 
+/// Pointer gesture in crop mode.
+#[derive(Clone, Copy)]
+enum CropDrag {
+    /// Dragging the whole rectangle; grabbed this far into it (image space).
+    Move { grab_x: f32, grab_y: f32 },
+    /// Dragging one of the rectangle's handles.
+    Resize(CropHandle),
+    /// Drawing a new selection from this image-space point.
+    New { start: (f32, f32) },
+}
+
+/// Screen geometry of the displayed image (canvas-local coordinates plus
+/// screen pixels per image pixel); lets crop drags map into image space.
+#[derive(Clone, Copy, Default)]
+struct CropScreen {
+    left: f32,
+    top: f32,
+    scale: f32,
+}
+
 /// A transient message at the bottom of the window, optionally with Undo.
 struct Toast {
     message: SharedString,
@@ -148,6 +169,16 @@ pub struct Viewer {
     info_scroll: gpui::ScrollHandle,
     /// Whether the pointer is over the info panel (shows its scrollbar).
     info_bar_hover: bool,
+    /// Crop editing mode; `Some` while the crop panel is open.
+    crop: Option<CropState>,
+    /// Pointer gesture in crop mode.
+    crop_drag: Option<CropDrag>,
+    /// Screen geometry of the displayed image, for crop hit-testing.
+    crop_screen: Option<CropScreen>,
+    /// Bumped on every overwrite-save so the decode cache drops old pixels.
+    decode_generation: u64,
+    /// The Save dropdown in the crop panel is open.
+    save_menu_open: bool,
 }
 
 impl Viewer {
@@ -200,6 +231,11 @@ impl Viewer {
             toast_seq: 0,
             info_scroll: gpui::ScrollHandle::new(),
             info_bar_hover: false,
+            crop: None,
+            crop_drag: None,
+            crop_screen: None,
+            decode_generation: 0,
+            save_menu_open: false,
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -239,6 +275,8 @@ impl Viewer {
         // background keeps the first frame (scan indicator) instant.
         self.scanning = Some(folder.clone());
         self.pending_selection = selected;
+        self.crop = None;
+        self.crop_drag = None;
         cx.notify();
 
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
@@ -356,6 +394,10 @@ impl Viewer {
     }
 
     fn go(&mut self, delta: i64, cx: &mut Context<Self>) -> bool {
+        // Crop edits are per-image; navigating would discard them silently.
+        if self.crop.is_some() {
+            return false;
+        }
         let Some(library) = &self.library else {
             return false;
         };
@@ -420,6 +462,213 @@ impl Viewer {
     pub fn toggle_flip(&mut self, cx: &mut Context<Self>) {
         self.flip = !self.flip;
         cx.notify();
+    }
+
+    // --- crop editing ---------------------------------------------------------
+
+    /// The decode request for the current view state: crop mode edits its
+    /// own rotation/flips, the plain viewer uses the toolbar ones.
+    fn decode_request(&self, path: PathBuf) -> DecodeRequest {
+        let (rotation, flip_h, flip_v) = match &self.crop {
+            Some(crop) => (crop.rotation, crop.flip_h, crop.flip_v),
+            None => (self.rotation, self.flip, false),
+        };
+        DecodeRequest {
+            path,
+            rotation,
+            flip_horizontal: flip_h,
+            flip_vertical: flip_v,
+            max_dimension: None,
+            generation: self.decode_generation,
+        }
+    }
+
+    /// Original (untransformed) image size of the current entry.
+    fn current_dimensions(&self) -> (u32, u32) {
+        self.current().and_then(|entry| entry.dimensions).unwrap_or((1, 1))
+    }
+
+    /// Window-space mouse position to image-space coordinates; the canvas
+    /// starts below the toolbar and event positions are window-relative.
+    fn crop_image_point(&self, window_pos: gpui::Point<gpui::Pixels>) -> Option<(f32, f32)> {
+        let screen = self.crop_screen?;
+        if screen.scale <= 0.0 {
+            return None;
+        }
+        let x = (window_pos.x.as_f32() - screen.left) / screen.scale;
+        let y = (window_pos.y.as_f32() - TOOLBAR_HEIGHT - screen.top) / screen.scale;
+        Some((x, y))
+    }
+
+    /// Open or close the crop editor for the current image.
+    pub fn toggle_crop(&mut self, cx: &mut Context<Self>) {
+        if self.crop.is_some() {
+            self.cancel_crop(cx);
+            return;
+        }
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        if !crop::is_encodable(&entry.path) {
+            self.show_toast(
+                "Cropping this format is not supported yet".into(),
+                None,
+                cx,
+            );
+            return;
+        }
+        let (w, h) = self.current_dimensions();
+        self.crop = Some(CropState::new((w as f32, h as f32), 0, false, false));
+        self.crop_drag = None;
+        self.save_menu_open = false;
+        self.zoom = Zoom::Fit;
+        self.pan = gpui::Point::default();
+        cx.notify();
+    }
+
+    /// Leave crop mode, discarding unsaved edits.
+    pub fn cancel_crop(&mut self, cx: &mut Context<Self>) {
+        if self.crop.take().is_some() {
+            self.crop_drag = None;
+            self.save_menu_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn crop_rotate(&mut self, cx: &mut Context<Self>, clockwise: bool) {
+        if let Some(crop) = &mut self.crop {
+            if clockwise {
+                crop.rotate_cw();
+            } else {
+                crop.rotate_ccw();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn crop_flip(&mut self, cx: &mut Context<Self>, horizontal: bool) {
+        if let Some(crop) = &mut self.crop {
+            crop.flip(horizontal);
+        }
+        cx.notify();
+    }
+
+    pub fn crop_set_ratio(&mut self, cx: &mut Context<Self>, ratio: Ratio) {
+        let dims = self.current_dimensions();
+        if let Some(crop) = &mut self.crop {
+            crop.ratio = ratio;
+            crop.refit(dims);
+        }
+        cx.notify();
+    }
+
+    /// Back to the untouched image: no rotation, flips or crop.
+    pub fn crop_reset(&mut self, cx: &mut Context<Self>) {
+        let (w, h) = self.current_dimensions();
+        self.crop = Some(CropState::new((w as f32, h as f32), 0, false, false));
+        self.save_menu_open = false;
+        cx.notify();
+    }
+
+    /// Write the cropped, rotated, flipped image back over the original.
+    pub fn save_crop(&mut self, cx: &mut Context<Self>) {
+        self.save_menu_open = false;
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let Some(crop) = self.crop else {
+            return;
+        };
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let edited = crop::edited_image(&entry.path, &crop)?;
+                    crop::save_image(&entry.path, &edited)?;
+                    anyhow::Ok(edited.dimensions())
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Ok((w, h)) => {
+                    // New pixels on disk: bust the decode cache and refresh
+                    // the library metadata, then drop the edit state.
+                    viewer.decode_generation += 1;
+                    if let Some(entry) = viewer
+                        .library
+                        .as_mut()
+                        .and_then(|library| library.entries.get_mut(viewer.index))
+                    {
+                        entry.file_size = std::fs::metadata(&entry.path)
+                            .map(|meta| meta.len())
+                            .unwrap_or(entry.file_size);
+                        entry.dimensions = Some((w, h));
+                    }
+                    viewer.crop = None;
+                    viewer.crop_drag = None;
+                    viewer.rotation = 0;
+                    viewer.flip = false;
+                    viewer.zoom = Zoom::Fit;
+                    viewer.pan = gpui::Point::default();
+                    viewer.load_info(cx);
+                    viewer.show_toast("Image saved".into(), None, cx);
+                }
+                Err(err) => {
+                    log::error!("crop save failed: {err}");
+                    viewer.show_toast(format!("Could not save: {err}").into(), None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Write the edit to a new file chosen with a save dialog.
+    pub fn save_crop_as(&mut self, cx: &mut Context<Self>) {
+        self.save_menu_open = false;
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let Some(crop) = self.crop else {
+            return;
+        };
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let stem = entry
+                .path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_else(|| "image".to_string());
+            let ext = entry
+                .path
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_string())
+                .unwrap_or_else(|| "png".to_string());
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_file_name(format!("{stem}_edited.{ext}"))
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let save_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let edited = crop::edited_image(&entry.path, &crop)?;
+                    crop::save_image(&save_path, &edited)
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Ok(()) => viewer.show_toast(
+                    format!("Saved {}", path.display()).into(),
+                    None,
+                    cx,
+                ),
+                Err(err) => {
+                    viewer.show_toast(format!("Could not save: {err}").into(), None, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
@@ -671,17 +920,19 @@ impl Viewer {
         let Some(entry) = self.current().cloned() else {
             return;
         };
-        let request = DecodeRequest {
-            path: entry.path,
-            rotation: self.rotation,
-            flip_horizontal: self.flip,
-            max_dimension: None,
-        };
+        let request = self.decode_request(entry.path);
+        // In crop mode the clipboard gets what is on screen: the cropped,
+        // rotated and flipped pixels.
+        let crop = self.crop;
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let image = decode::decode_flat(&request)?;
+                    let image = match crop {
+                        Some(crop) => crop::crop_buffer(image, crop.rect),
+                        None => image,
+                    };
                     decode::to_png_bytes(&image)
                 })
                 .await;
@@ -704,6 +955,9 @@ impl Viewer {
 
     /// Move the current image to the trash and advance to the next one.
     pub fn move_to_trash(&mut self, cx: &mut Context<Self>) {
+        if self.crop.is_some() {
+            return;
+        }
         let Some(entry) = self.current().cloned() else {
             return;
         };
@@ -834,7 +1088,9 @@ impl Viewer {
                     .flex_row()
                     .overflow_hidden()
                     .child(self.render_canvas(window, cx, theme))
-                    .child(if self.show_info {
+                    .child(if self.crop.is_some() {
+                        self.render_crop_panel(&root, theme).into_any_element()
+                    } else if self.show_info {
                         self.render_info_panel(&root, theme).into_any_element()
                     } else {
                         div().into_any_element()
@@ -946,7 +1202,7 @@ impl Viewer {
                         "rotate-ccw",
                         TOOLBAR_ICON,
                         false,
-                        false,
+                        self.crop.is_some(),
                         "Rotate left (Shift+R)",
                         |root, _window, cx| {
                             root.update(cx, |viewer, cx| {
@@ -961,7 +1217,7 @@ impl Viewer {
                         "rotate-cw",
                         TOOLBAR_ICON,
                         false,
-                        false,
+                        self.crop.is_some(),
                         "Rotate right (R)",
                         |root, _window, cx| {
                             root.update(cx, |viewer, cx| viewer.rotate_clockwise(cx));
@@ -973,13 +1229,11 @@ impl Viewer {
                         theme,
                         "crop",
                         TOOLBAR_ICON,
+                        self.crop.is_some(),
                         false,
-                        false,
-                        "Crop (not yet implemented)",
+                        "Crop editor",
                         |root, _window, cx| {
-                            root.update(cx, |viewer, cx| {
-                                viewer.show_toast("Editing is not implemented yet".into(), None, cx);
-                            });
+                            root.update(cx, |viewer, cx| viewer.toggle_crop(cx));
                         },
                     ))
                     .child(icon_button(
@@ -989,7 +1243,7 @@ impl Viewer {
                         "info",
                         TOOLBAR_ICON,
                         self.show_info,
-                        false,
+                        self.crop.is_some(),
                         "Info panel (i)",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_info(cx)),
                     ))
@@ -1052,6 +1306,22 @@ impl Viewer {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this: &mut Viewer, event: &MouseDownEvent, _window, _cx| {
+                    if this.crop.is_some() {
+                        if let (Some((ix, iy)), Some(crop)) =
+                            (this.crop_image_point(event.position), this.crop)
+                        {
+                            let scale = this.crop_screen.map_or(1.0, |screen| screen.scale);
+                            this.crop_drag = Some(match hit_handle(crop.rect, (ix, iy), scale) {
+                                Some(handle) => CropDrag::Resize(handle),
+                                None if crop.rect.contains(ix, iy) => CropDrag::Move {
+                                    grab_x: ix - crop.rect.x0,
+                                    grab_y: iy - crop.rect.y0,
+                                },
+                                None => CropDrag::New { start: (ix, iy) },
+                            });
+                        }
+                        return;
+                    }
                     this.drag = Some(DragState {
                         mouse_start: event.position,
                         pan_start: this.pan,
@@ -1059,6 +1329,34 @@ impl Viewer {
                 }),
             )
             .on_mouse_move(cx.listener(|this: &mut Viewer, event: &MouseMoveEvent, _window, cx| {
+                if this.crop.is_some() {
+                    let Some((ix, iy)) = this.crop_image_point(event.position) else {
+                        return;
+                    };
+                    let Some(drag) = this.crop_drag else {
+                        return;
+                    };
+                    let dims = this.current_dimensions();
+                    let Some(crop) = this.crop.as_mut() else {
+                        return;
+                    };
+                    let ratio = crop.ratio_wh(dims);
+                    let base = crop.base;
+                    crop.rect = match drag {
+                        CropDrag::Move { grab_x, grab_y } => crop::move_rect(
+                            crop.rect,
+                            ix - grab_x - crop.rect.x0,
+                            iy - grab_y - crop.rect.y0,
+                            base,
+                        ),
+                        CropDrag::Resize(handle) => {
+                            crop::resize_rect(crop.rect, handle, (ix, iy), ratio, base)
+                        }
+                        CropDrag::New { start } => crop::new_rect(start, (ix, iy), ratio, base),
+                    };
+                    cx.notify();
+                    return;
+                }
                 if let Some(drag) = &this.drag {
                     this.pan = drag.pan_start + (event.position - drag.mouse_start);
                     cx.notify();
@@ -1068,9 +1366,13 @@ impl Viewer {
                 gpui::MouseButton::Left,
                 cx.listener(|this: &mut Viewer, _event: &MouseUpEvent, _window, _cx| {
                     this.drag = None;
+                    this.crop_drag = None;
                 }),
             )
             .child(self.render_image_content(window, cx, theme))
+            .when(self.crop.is_some(), |this| {
+                this.child(self.render_crop_overlay(theme))
+            })
     }
 
     fn render_nav_pill(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
@@ -1092,7 +1394,7 @@ impl Viewer {
                 "chevron-left",
                 PILL_ICON,
                 false,
-                !self.has_previous(),
+                !self.has_previous() || self.crop.is_some(),
                 "Previous image (←)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_previous(cx));
@@ -1105,7 +1407,7 @@ impl Viewer {
                 "chevron-right",
                 PILL_ICON,
                 false,
-                !self.has_next(),
+                !self.has_next() || self.crop.is_some(),
                 "Next image (→)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_next(cx));
@@ -1405,12 +1707,7 @@ impl Viewer {
             };
         };
 
-        let request = DecodeRequest {
-            path: entry.path,
-            rotation: self.rotation,
-            flip_horizontal: self.flip,
-            max_dimension: None,
-        };
+        let request = self.decode_request(entry.path.clone());
 
         match window.use_asset::<decode::ImageAsset>(&request, cx) {
             Some(Ok(render_image)) => {
@@ -1433,6 +1730,13 @@ impl Viewer {
                     + self.pan.x.as_f32();
                 let top = (self.canvas_size.height.as_f32() - display_height.as_f32()) / 2.0
                     + self.pan.y.as_f32();
+                // Remember where the image sits on screen so crop drags can
+                // map mouse coordinates into image space.
+                let scale = self
+                    .crop
+                    .as_ref()
+                    .map(|crop| display_width.as_f32() / crop.base.0);
+                self.crop_screen = scale.map(|scale| CropScreen { left, top, scale });
 
                 div()
                     .absolute()
@@ -1454,6 +1758,359 @@ impl Viewer {
                 .into_any_element(),
             None => self.render_loading().into_any_element(),
         }
+    }
+
+    /// Dimming mask, rectangle border and drag handles over the crop.
+    fn render_crop_overlay(&self, theme: &Theme) -> AnyElement {
+        let Some(crop) = self.crop else {
+            return div().into_any_element();
+        };
+        let Some(screen) = self.crop_screen else {
+            return div().into_any_element();
+        };
+        let s = screen.scale;
+        let canvas_w = self.canvas_size.width.as_f32();
+        let canvas_h = self.canvas_size.height.as_f32();
+        let rx = (screen.left + crop.rect.x0 * s).max(0.0);
+        let ry = (screen.top + crop.rect.y0 * s).max(0.0);
+        let rw = crop.rect.width() * s;
+        let rh = crop.rect.height() * s;
+        let dim = gpui::black().opacity(0.55);
+        let mut overlay = div()
+            .absolute()
+            .inset_0()
+            // Dim everything outside the crop rectangle.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .h(px(ry))
+                    .bg(dim),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .bottom(px(0.0))
+                    .right(px(0.0))
+                    .h(px((canvas_h - ry - rh).max(0.0)))
+                    .bg(dim),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(ry))
+                    .w(px(rx))
+                    .h(px(rh))
+                    .bg(dim),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(0.0))
+                    .top(px(ry))
+                    .w(px((canvas_w - rx - rw).max(0.0)))
+                    .h(px(rh))
+                    .bg(dim),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(rx))
+                    .top(px(ry))
+                    .w(px(rw))
+                    .h(px(rh))
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.9)),
+            );
+        // Drag handles on the corners and edge midpoints.
+        for handle in [
+            CropHandle::NW,
+            CropHandle::NE,
+            CropHandle::SW,
+            CropHandle::SE,
+            CropHandle::N,
+            CropHandle::S,
+            CropHandle::E,
+            CropHandle::W,
+        ] {
+            let (hx, hy) = crop.rect.point_of(handle);
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .left(px(screen.left + hx * s - 4.0))
+                    .top(px(screen.top + hy * s - 4.0))
+                    .w(px(8.0))
+                    .h(px(8.0))
+                    .rounded(px(2.0))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(rgb(theme.card_border)),
+            );
+        }
+        overlay.into_any_element()
+    }
+
+    /// The crop editor's right-hand panel: save/cancel header, aspect-ratio
+    /// grid, rotate, flip and reset.
+    fn render_crop_panel(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        let ratio = self.crop.map(|crop| crop.ratio).unwrap_or(Ratio::Free);
+        let flip_h = self.crop.map(|crop| crop.flip_h).unwrap_or(false);
+        let flip_v = self.crop.map(|crop| crop.flip_v).unwrap_or(false);
+        let (ow, oh) = self.current_dimensions();
+        let original_aspect = ow as f32 / oh as f32;
+
+        div()
+            .w(px(INFO_PANEL_WIDTH))
+            .flex_none()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .bg(rgb(theme.window_bg))
+            // Header: cancel + save (with dropdown).
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("crop-cancel")
+                            .h(px(36.0))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(theme.card_border))
+                            .text_color(rgb(theme.text))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(theme.hover)))
+                            .child(icon_svg("x", theme.text, 14.0))
+                            .child(div().text_sm().child("Cancel"))
+                            .on_click({
+                                let root = root.clone();
+                                move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.cancel_crop(cx));
+                                }
+                            }),
+                    )
+                    .child(self.render_save_button(root, theme)),
+            )
+            // Aspect ratio.
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.text))
+                    .child("Aspect Ratio"),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .child(ratio_pick(root, theme, "ratio-free", Ratio::Free, None, original_aspect, ratio == Ratio::Free))
+                    .child(ratio_pick(root, theme, "ratio-original", Ratio::Original, None, original_aspect, ratio == Ratio::Original))
+                    .child(ratio_pick(root, theme, "ratio-square", Ratio::Fixed(1.0, 1.0), Some("Square"), original_aspect, ratio == Ratio::Fixed(1.0, 1.0)))
+                    .child(ratio_pick(root, theme, "ratio-5-4", Ratio::Fixed(5.0, 4.0), Some("5:4"), original_aspect, ratio == Ratio::Fixed(5.0, 4.0)))
+                    .child(ratio_pick(root, theme, "ratio-4-3", Ratio::Fixed(4.0, 3.0), Some("4:3"), original_aspect, ratio == Ratio::Fixed(4.0, 3.0)))
+                    .child(ratio_pick(root, theme, "ratio-3-2", Ratio::Fixed(3.0, 2.0), Some("3:2"), original_aspect, ratio == Ratio::Fixed(3.0, 2.0)))
+                    .child(ratio_pick(root, theme, "ratio-16-9", Ratio::Fixed(16.0, 9.0), Some("16:9"), original_aspect, ratio == Ratio::Fixed(16.0, 9.0)))
+                    .child(ratio_pick(root, theme, "ratio-9-16", Ratio::Fixed(9.0, 16.0), Some("9:16"), original_aspect, ratio == Ratio::Fixed(9.0, 16.0)))
+                    .child(ratio_pick(root, theme, "ratio-4-5", Ratio::Fixed(4.0, 5.0), Some("4:5"), original_aspect, ratio == Ratio::Fixed(4.0, 5.0)))
+                    .child(ratio_pick(root, theme, "ratio-2-3", Ratio::Fixed(2.0, 3.0), Some("2:3"), original_aspect, ratio == Ratio::Fixed(2.0, 3.0))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.text))
+                    .child("Rotate"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .flex_1()
+                    .child(panel_button(
+                        root,
+                        theme,
+                        "crop-rotate-ccw",
+                        false,
+                        |root, cx| root.update(cx, |viewer, cx| viewer.crop_rotate(cx, false)),
+                        icon_svg("rotate-ccw", theme.text, 16.0),
+                    ))
+                    .child(panel_button(
+                        root,
+                        theme,
+                        "crop-rotate-cw",
+                        false,
+                        |root, cx| root.update(cx, |viewer, cx| viewer.crop_rotate(cx, true)),
+                        icon_svg("rotate-cw", theme.text, 16.0),
+                    )),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.text))
+                    .child("Flip"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(panel_button(
+                        root,
+                        theme,
+                        "crop-flip-h",
+                        flip_h,
+                        |root, cx| root.update(cx, |viewer, cx| viewer.crop_flip(cx, true)),
+                        icon_svg("flip-horizontal", theme.text, 16.0),
+                    ))
+                    .child(panel_button(
+                        root,
+                        theme,
+                        "crop-flip-v",
+                        flip_v,
+                        |root, cx| root.update(cx, |viewer, cx| viewer.crop_flip(cx, false)),
+                        icon_svg("flip-vertical", theme.text, 16.0),
+                    )),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id("crop-reset")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_sm()
+                            .text_color(rgb(theme.text_muted))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(rgb(theme.text)))
+                            .child("Reset")
+                            .on_click({
+                                let root = root.clone();
+                                move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.crop_reset(cx));
+                                }
+                            }),
+                    ),
+            )
+    }
+
+    /// The blue Save button with its dropdown (overwrite / save as).
+    fn render_save_button(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        // Owned handle so the menu closures do not borrow the parameter.
+        let root = root.clone();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("save-button")
+                    .h(px(36.0))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(theme.accent))
+                    .text_color(rgb(theme.accent_text))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("save-main")
+                            .px_3()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_sm()
+                            .child("Save")
+                            .on_click({
+                                let root = root.clone();
+                                move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("save-caret")
+                            .w(px(24.0))
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_svg("chevron-down", theme.accent_text, 12.0))
+                            .on_click({
+                                let root = root.clone();
+                                move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| {
+                                        viewer.save_menu_open = !viewer.save_menu_open;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .when(self.save_menu_open, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right(px(0.0))
+                        .top(px(40.0))
+                        .w(px(170.0))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .p_1()
+                        .rounded_lg()
+                        .bg(rgb(theme.menu_bg))
+                        .border_1()
+                        .border_color(rgb(theme.card_border))
+                        .shadow_lg()
+                        .child(menu_row(
+                            theme,
+                            "save",
+                            "Overwrite original",
+                            None,
+                            {
+                                let root = root.clone();
+                                move |_window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                                }
+                            },
+                        ))
+                        .child(menu_row(
+                            theme,
+                            "copy",
+                            "Save as…",
+                            None,
+                            {
+                                let root = root.clone();
+                                move |_window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.save_crop_as(cx));
+                                }
+                            },
+                        )),
+                )
+            })
     }
 
     fn render_loading(&self) -> impl IntoElement {
@@ -1841,6 +2498,95 @@ fn icon_svg(name: &str, color: u32, size: f32) -> impl IntoElement {
         .data(data.as_bytes())
 }
 
+/// A rounded frame icon with the given aspect, as used by the ratio buttons.
+fn frame_icon(aspect: f32, color: u32, size: f32, dashed: bool) -> impl IntoElement {
+    let data = icons::frame_svg(aspect, color, size.round() as u32, dashed);
+    svg()
+        .w(px(size))
+        .h(px(size))
+        .text_color(rgb(color))
+        .data(data.as_bytes())
+}
+
+/// Aspect-ratio button of the crop panel: frame icon plus optional label.
+fn ratio_pick(
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    id: &'static str,
+    ratio: Ratio,
+    label: Option<&'static str>,
+    original_aspect: f32,
+    selected: bool,
+) -> impl IntoElement {
+    let aspect = match ratio {
+        Ratio::Free => 1.0,
+        Ratio::Original => original_aspect,
+        Ratio::Fixed(w, h) => w / h,
+    };
+    let dashed = ratio == Ratio::Free;
+    let label = label.map(ToString::to_string);
+    panel_button(root, theme, id, selected, move |root, cx| {
+        root.update(cx, |viewer, cx| viewer.crop_set_ratio(cx, ratio));
+    }, {
+        let mut row = div().flex().items_center().gap_2();
+        row = row.child(frame_icon(aspect, theme.text, 18.0, dashed));
+        if let Some(label) = label {
+            row = row.child(div().text_sm().child(label));
+        }
+        row
+    })
+}
+
+/// Wide button of the crop panel; `content` is centred inside.
+fn panel_button(
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    id: &'static str,
+    selected: bool,
+    on_click: impl Fn(&Entity<Viewer>, &mut App) + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let root = root.clone();
+    div()
+        .id(id)
+        .h(px(40.0))
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_2()
+        .rounded_md()
+        .bg(rgb(if selected { theme.active } else { theme.card_bg }))
+        .border_1()
+        .border_color(rgb(theme.card_border))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme.hover)))
+        .child(content)
+        .on_click(move |_: &ClickEvent, _window, cx| on_click(&root, cx))
+}
+
+/// Which crop handle is under the pointer (image-space point), corners
+/// first, within `reach` screen pixels.
+fn hit_handle(rect: CropRect, point: (f32, f32), scale: f32) -> Option<CropHandle> {
+    const REACH: f32 = 10.0;
+    [
+        CropHandle::NW,
+        CropHandle::NE,
+        CropHandle::SW,
+        CropHandle::SE,
+        CropHandle::N,
+        CropHandle::S,
+        CropHandle::E,
+        CropHandle::W,
+    ]
+    .into_iter()
+    .find(|handle| {
+        let (hx, hy) = rect.point_of(*handle);
+        ((hx - point.0) * scale).abs() <= REACH && ((hy - point.1) * scale).abs() <= REACH
+    })
+}
+
 fn menu_item(
     root: &Entity<Viewer>,
     theme: &Theme,
@@ -1932,7 +2678,7 @@ fn info_divider(theme: &Theme) -> impl IntoElement {
 }
 
 fn render_shortcut_table(theme: &Theme) -> impl IntoElement {
-    const SHORTCUTS: [(&str, &str); 14] = [
+    const SHORTCUTS: [(&str, &str); 15] = [
         ("→ ↓ space PageDown", "Next image"),
         ("← ↑ PageUp", "Previous image"),
         ("+ =", "Zoom in"),
@@ -1947,6 +2693,7 @@ fn render_shortcut_table(theme: &Theme) -> impl IntoElement {
         ("F11", "Fullscreen"),
         ("Ctrl+O", "Open folder"),
         ("Ctrl+Q", "Quit"),
+        ("Esc", "Cancel crop editing"),
     ];
     div()
         .flex()

@@ -28,6 +28,10 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   every format that carries them (JPEG, TIFF, PNG, WebP, HEIF); the row list
   is deduplicated, so double ISO tags or repeated date stamps collapse to
   one entry; the panel scrolls with an auto-hiding scrollbar when it overflows
+- **Crop editor** (crop button) — drag the rectangle (or draw a new one)
+  with corner/edge handles, lock it to an aspect ratio (Free, Original,
+  Square, 5:4, 4:3, 3:2, 16:9, 9:16, 4:5, 2:3), rotate or flip the working
+  image, and save back over the original or to a new file; `Esc` cancels
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
   (with Undo toast), fullscreen, keyboard shortcuts and about (each opens as
   its own opaque modal window, dismissible with Esc)
@@ -54,6 +58,7 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 | `F11` | fullscreen |
 | `Ctrl+O` | open folder… |
 | `Ctrl+Q` | quit |
+| `Esc` | cancel crop editing |
 
 ## Build & run
 
