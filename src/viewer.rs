@@ -292,6 +292,18 @@ impl Viewer {
         self.index
     }
 
+    /// Whether an image before the current one exists (nav pill arrows).
+    fn has_previous(&self) -> bool {
+        self.index > 0
+    }
+
+    /// Whether an image after the current one exists (nav pill arrows).
+    fn has_next(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_some_and(|library| self.index + 1 < library.entries.len())
+    }
+
     /// Whether the info panel is visible (test/debug helper).
     pub fn info_visible(&self) -> bool {
         self.show_info
@@ -881,6 +893,7 @@ impl Viewer {
                         "folder-open",
                         TOOLBAR_ICON,
                         false,
+                        false,
                         "Open folder (Ctrl+O)",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.open_folder_dialog(cx)),
                     ))
@@ -891,6 +904,7 @@ impl Viewer {
                         "scan",
                         TOOLBAR_ICON,
                         false,
+                        false,
                         "Fullscreen (F11)",
                         |_root, window, _cx| window.toggle_fullscreen(),
                     ))
@@ -900,6 +914,7 @@ impl Viewer {
                         theme,
                         if self.dark { "moon" } else { "sun" },
                         TOOLBAR_ICON,
+                        false,
                         false,
                         if self.dark {
                             "Switch to light theme"
@@ -931,6 +946,7 @@ impl Viewer {
                         "rotate-ccw",
                         TOOLBAR_ICON,
                         false,
+                        false,
                         "Rotate left (Shift+R)",
                         |root, _window, cx| {
                             root.update(cx, |viewer, cx| {
@@ -945,6 +961,7 @@ impl Viewer {
                         "rotate-cw",
                         TOOLBAR_ICON,
                         false,
+                        false,
                         "Rotate right (R)",
                         |root, _window, cx| {
                             root.update(cx, |viewer, cx| viewer.rotate_clockwise(cx));
@@ -956,6 +973,7 @@ impl Viewer {
                         theme,
                         "crop",
                         TOOLBAR_ICON,
+                        false,
                         false,
                         "Crop (not yet implemented)",
                         |root, _window, cx| {
@@ -971,6 +989,7 @@ impl Viewer {
                         "info",
                         TOOLBAR_ICON,
                         self.show_info,
+                        false,
                         "Info panel (i)",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_info(cx)),
                     ))
@@ -981,6 +1000,7 @@ impl Viewer {
                         "menu",
                         TOOLBAR_ICON,
                         self.menu_open,
+                        false,
                         "Menu",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_menu(cx)),
                     )),
@@ -1072,6 +1092,7 @@ impl Viewer {
                 "chevron-left",
                 PILL_ICON,
                 false,
+                !self.has_previous(),
                 "Previous image (←)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_previous(cx));
@@ -1084,6 +1105,7 @@ impl Viewer {
                 "chevron-right",
                 PILL_ICON,
                 false,
+                !self.has_next(),
                 "Next image (→)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_next(cx));
@@ -1122,6 +1144,7 @@ impl Viewer {
                 "zoom-in",
                 PILL_ICON,
                 self.zoom_slider_open,
+                false,
                 "Zoom slider",
                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_slider(cx)),
             ))
@@ -1170,6 +1193,7 @@ impl Viewer {
                 "chevron-down",
                 PILL_ICON,
                 self.zoom_menu_open,
+                false,
                 "Zoom options",
                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_menu(cx)),
             ))
@@ -1742,6 +1766,7 @@ fn icon_button(
     icon: &str,
     icon_size: f32,
     active: bool,
+    disabled: bool,
     tooltip: &str,
     on_click: impl Fn(&Entity<Viewer>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -1757,7 +1782,7 @@ fn icon_button(
         .items_center()
         .justify_center()
         .rounded_md()
-        .cursor_pointer()
+        .when(!disabled, |style| style.cursor_pointer())
         .tooltip(move |_window, cx| {
             let label = TooltipLabel {
                 text: tooltip_text.clone(),
@@ -1767,11 +1792,17 @@ fn icon_button(
             cx.new(|_| label).into()
         })
         .when(active, |style| style.bg(rgb(theme.active)))
-        .hover(move |style| {
-            style.bg(rgb(if active { theme.active } else { theme.hover }))
+        .when(!disabled, move |style| {
+            style.hover(|style| style.bg(rgb(if active { theme.active } else { theme.hover })))
         })
-        .child(icon_svg(icon, theme.text, icon_size))
-        .on_click(move |_: &ClickEvent, window, cx| on_click(&root, window, cx))
+        .child(icon_svg(
+            icon,
+            if disabled { theme.text_muted } else { theme.text },
+            icon_size,
+        ))
+        .when(!disabled, move |style| {
+            style.on_click(move |_: &ClickEvent, window, cx| on_click(&root, window, cx))
+        })
 }
 
 /// Floating label gpui's native tooltip shows while a button is hovered.
