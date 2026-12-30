@@ -521,8 +521,8 @@ impl Viewer {
         self.crop = Some(CropState::new((w as f32, h as f32), 0, false, false));
         self.crop_drag = None;
         self.save_menu_open = false;
-        self.zoom = Zoom::Fit;
-        self.pan = gpui::Point::default();
+        // Keep the current zoom/pan: entering the editor should not move
+        // the view under the user's hands.
         cx.notify();
     }
 
