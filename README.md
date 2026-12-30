@@ -1,7 +1,7 @@
 # Rustyview
 
-A pure-Rust image viewer in the spirit of the
-[GNU Image Manipulation Program](https://www.gimp.org), built on
+A pure-Rust image viewer inspired by the
+[GNOME Image Viewer (Loupe)](https://gitlab.gnome.org/GNOME/loupe), built on
 [gpui](https://gpui.rs) — the GPU-accelerated UI framework from Zed.
 
 Pure Rust end to end: decoding, rotation, thumbnails and metadata all run on

@@ -1,5 +1,4 @@
-//! Rustyview — a pure-Rust image viewer in the spirit of the GNU Image
-//! Manipulation Program.
+//! Rustyview — a pure-Rust image viewer inspired by the GNOME Image Viewer.
 //!
 //! Built on gpui (the UI framework from Zed). All image decoding, rotation
 //! and metadata handling is done with pure-Rust crates (`image`,
