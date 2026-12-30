@@ -787,6 +787,32 @@ impl Viewer {
                     .justify_end()
                     .gap_1()
                     .child(icon_button(
+                        "rotate-ccw",
+                        root,
+                        theme,
+                        "rotate-ccw",
+                        TOOLBAR_ICON,
+                        false,
+                        "Rotate left (Shift+R)",
+                        |root, _window, cx| {
+                            root.update(cx, |viewer, cx| {
+                                viewer.rotate_counter_clockwise(cx)
+                            });
+                        },
+                    ))
+                    .child(icon_button(
+                        "rotate-cw",
+                        root,
+                        theme,
+                        "rotate-cw",
+                        TOOLBAR_ICON,
+                        false,
+                        "Rotate right (R)",
+                        |root, _window, cx| {
+                            root.update(cx, |viewer, cx| viewer.rotate_clockwise(cx));
+                        },
+                    ))
+                    .child(icon_button(
                         "crop",
                         root,
                         theme,
