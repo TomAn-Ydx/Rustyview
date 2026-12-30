@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Entity,
+    AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context,
+    Entity, KeyDownEvent, TitlebarOptions, WindowBounds, WindowOptions,
     FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Task, TouchPhase, Window, div, img,
     prelude::*, px, rgb, size, svg,
@@ -74,7 +75,7 @@ enum ZoomMenuItem {
     Fit,
 }
 
-/// Modal overlays opened from the hamburger menu.
+/// Dialogs opened from the hamburger menu, each in its own opaque window.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Overlay {
     Shortcuts,
@@ -129,7 +130,6 @@ pub struct Viewer {
     dark: bool,
     menu_open: bool,
     zoom_menu_open: bool,
-    overlay: Option<Overlay>,
     toast: Option<Toast>,
     /// Bumped on every toast so the auto-dismiss task can detect staleness.
     toast_seq: u64,
@@ -160,7 +160,6 @@ impl Viewer {
             dark: settings.dark,
             menu_open: false,
             zoom_menu_open: false,
-            overlay: None,
             toast: None,
             toast_seq: 0,
         };
@@ -402,9 +401,30 @@ impl Viewer {
         }));
     }
 
-    fn set_overlay(&mut self, overlay: Option<Overlay>, cx: &mut Context<Self>) {
-        self.overlay = overlay;
-        cx.notify();
+    /// Open a dialog (keyboard shortcuts, about) as its own opaque window,
+    /// so it reads as a modal instead of a translucent sheet over the canvas.
+    fn open_dialog(&mut self, kind: Overlay, cx: &mut Context<Self>) {
+        let dark = self.dark;
+        let (title, width, height) = match kind {
+            Overlay::Shortcuts => ("Rustyview — Keyboard Shortcuts", 470.0, 570.0),
+            Overlay::About => ("Rustyview — About", 420.0, 480.0),
+        };
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from(title)),
+                    ..Default::default()
+                }),
+                app_id: Some("rustyview".to_string()),
+                icon: Some(std::sync::Arc::new(crate::load_window_icon())),
+                focus: true,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| DialogView { kind, dark }),
+        )
+        .detach_and_log_err(cx);
     }
 
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
@@ -610,8 +630,8 @@ impl Viewer {
             MenuAction::Flip => self.toggle_flip(cx),
             MenuAction::Copy => self.copy_image(cx),
             MenuAction::Trash => self.move_to_trash(cx),
-            MenuAction::Shortcuts => self.set_overlay(Some(Overlay::Shortcuts), cx),
-            MenuAction::About => self.set_overlay(Some(Overlay::About), cx),
+            MenuAction::Shortcuts => self.open_dialog(Overlay::Shortcuts, cx),
+            MenuAction::About => self.open_dialog(Overlay::About, cx),
             MenuAction::Fullscreen => {}
         }
         cx.notify();
@@ -710,10 +730,6 @@ impl Viewer {
             .when_some(self.toast.as_ref(), |this, toast| {
                 let root = root.clone();
                 this.child(self.render_toast(&root, toast, theme))
-            })
-            .when_some(self.overlay, |this, overlay| {
-                let root = root.clone();
-                this.child(self.render_overlay(overlay, &root, theme))
             })
     }
 
@@ -1183,73 +1199,6 @@ impl Viewer {
             )
     }
 
-    fn render_overlay(
-        &self,
-        overlay: Overlay,
-        root: &Entity<Viewer>,
-        theme: &Theme,
-    ) -> impl IntoElement {
-        let title = match overlay {
-            Overlay::Shortcuts => "Keyboard Shortcuts",
-            Overlay::About => "About Rustyview",
-        };
-        let root = root.clone();
-        let scrim_root = root.clone();
-        div()
-            .id("rustyview-scrim-overlay")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(theme.scrim))
-            .opacity(theme.scrim_opacity())
-            .on_click(move |_: &ClickEvent, _window, cx| {
-                scrim_root.update(cx, |viewer, cx| viewer.set_overlay(None, cx));
-            })
-            .child(
-                div()
-                    .id("rustyview-overlay-card")
-                    .w(px(430.0))
-                    .max_h(px(520.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(rgb(theme.card_bg))
-                    .border_1()
-                    .border_color(rgb(theme.card_border))
-                    .shadow_lg()
-                    .on_click(move |_event: &ClickEvent, _window, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
-                            .child(icon_button(
-                                "overlay-close",
-                                &root,
-                                theme,
-                                "x",
-                                PILL_ICON,
-                                false,
-                                "Close",
-                                |root, _window, cx| root.update(cx, |viewer, cx| viewer.set_overlay(None, cx)),
-                            )),
-                    )
-                    .when(overlay == Overlay::Shortcuts, |this| {
-                        this.child(render_shortcut_table(theme))
-                    })
-                    .when(overlay == Overlay::About, |this| {
-                        this.child(render_about(theme))
-                    }),
-            )
-    }
-
     fn render_image_content(
         &mut self,
         window: &mut Window,
@@ -1494,6 +1443,65 @@ impl Render for Viewer {
 // --- small building blocks ---------------------------------------------------
 
 /// Square icon button with hover/active background, used in toolbar and pills.
+/// Content of a dialog window ([`Viewer::open_dialog`]): fully opaque,
+/// dismissed with Esc, the titlebar close button or the inline Close button.
+struct DialogView {
+    kind: Overlay,
+    dark: bool,
+}
+
+impl Render for DialogView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(self.dark);
+        let title = match self.kind {
+            Overlay::Shortcuts => "Keyboard Shortcuts",
+            Overlay::About => "About Rustyview",
+        };
+        let focus_handle = cx.focus_handle();
+        let close = div()
+            .id("rustyview-dialog-close")
+            .w(px(28.0))
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme.hover)))
+            .child(icon_svg("x", theme.text, PILL_ICON))
+            .on_click(|_: &ClickEvent, window, _cx| window.remove_window());
+
+        div()
+            .id("rustyview-dialog")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(rgb(theme.window_bg))
+            .text_color(rgb(theme.text))
+            .track_focus(&focus_handle)
+            .on_key_down(|event: &KeyDownEvent, window, _cx| {
+                if event.keystroke.key == "escape" {
+                    window.remove_window();
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+                    .child(close),
+            )
+            .child(match self.kind {
+                Overlay::Shortcuts => render_shortcut_table(theme).into_any_element(),
+                Overlay::About => render_about(theme).into_any_element(),
+            })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn icon_button(
     id: &'static str,

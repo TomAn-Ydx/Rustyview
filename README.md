@@ -24,7 +24,8 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   list is deduplicated, so double ISO tags or repeated date stamps collapse
   to one entry
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
-  (with Undo toast), fullscreen, keyboard shortcuts, about
+  (with Undo toast), fullscreen, keyboard shortcuts and about (each opens as
+  its own opaque modal window, dismissible with Esc)
 - **Light and dark themes** — toggle with the sun/moon button
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches

@@ -154,7 +154,7 @@ impl RustyviewApp {
 /// The app icon as pixels, for the `WindowOptions.icon` slot (X11).
 /// On Wayland compositors the icon is resolved from the app_id and the
 /// installed .desktop entry instead — see assets/rustyview.desktop.
-fn load_window_icon() -> image::RgbaImage {
+pub(crate) fn load_window_icon() -> image::RgbaImage {
     image::load_from_memory_with_format(
         include_bytes!("../assets/icon-256.png"),
         image::ImageFormat::Png,
