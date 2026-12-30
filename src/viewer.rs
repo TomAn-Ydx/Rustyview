@@ -1110,7 +1110,11 @@ impl Viewer {
                     })
                     // Pills paint (and hit-test) above the scrim so they stay
                     // usable — and toggleable — while a popover is open.
-                    .child(self.render_nav_pill(&root, theme))
+                    // The navigation arrows are hidden while cropping: there
+                    // is nothing to navigate to in the editor.
+                    .when(self.crop.is_none(), |this| {
+                        this.child(self.render_nav_pill(&root, theme))
+                    })
                     .child(self.render_zoom_pill(&root, theme))
                     .when(self.menu_open, |this| {
                         let root = root.clone();
