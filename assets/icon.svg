@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgVibrant" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B28CC" />
+      <stop offset="55%" stop-color="#7B2CBF" />
+      <stop offset="100%" stop-color="#FF2A85" />
+    </linearGradient>
+    <linearGradient id="sunsetSky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFBE0B" />
+      <stop offset="55%" stop-color="#FF5E5B" />
+      <stop offset="100%" stop-color="#9B5DE5" />
+    </linearGradient>
+    <linearGradient id="ridgeBack" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4CC9F0" />
+      <stop offset="100%" stop-color="#4361EE" />
+    </linearGradient>
+    <linearGradient id="ridgeFront" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2EC4B6" />
+      <stop offset="100%" stop-color="#1D3557" />
+    </linearGradient>
+    <clipPath id="cardPhotoClip">
+      <rect x="18" y="18" width="292" height="214" rx="18" ry="18" />
+    </clipPath>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="116" ry="116" fill="url(#bgVibrant)" />
+
+  <rect x="28" y="28" width="456" height="456" rx="112" ry="112" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4" />
+
+  <path d="M 88 128 L 106 128" stroke="#FFE66D" stroke-width="8" stroke-linecap="round" opacity="0.9" />
+  <path d="M 68 164 L 94 164" stroke="#4CC9F0" stroke-width="8" stroke-linecap="round" opacity="0.85" />
+  <path d="M 418 358 L 444 358" stroke="#FFE66D" stroke-width="8" stroke-linecap="round" opacity="0.85" />
+
+  <g transform="translate(256, 256) rotate(-7) translate(-164, -158)">
+    <rect x="4" y="14" width="328" height="316" rx="34" ry="34" fill="#160B2E" fill-opacity="0.35" />
+
+    <rect x="0" y="0" width="328" height="316" rx="34" ry="34" fill="#FFFDF9" />
+
+    <g clip-path="url(#cardPhotoClip)">
+      <rect x="18" y="18" width="292" height="214" fill="url(#sunsetSky)" />
+      <circle cx="242" cy="84" r="38" fill="#FFF3B0" />
+      <polygon points="0,234 114,116 238,234" fill="url(#ridgeBack)" />
+      <polygon points="96,234 218,108 338,234" fill="url(#ridgeFront)" />
+      <path d="M 18 198 Q 100 174 176 202 T 310 190 L 310 236 L 18 236 Z" fill="#00F5D4" fill-opacity="0.85" />
+    </g>
+
+    <rect x="34" y="256" width="136" height="18" rx="9" fill="#3B28CC" />
+    <rect x="182" y="256" width="66" height="18" rx="9" fill="#FF2A85" />
+    <circle cx="282" cy="265" r="11" fill="#00BBF9" />
+  </g>
+
+  <path d="M 412 86 L 421 107 L 442 116 L 421 125 L 412 146 L 403 125 L 382 116 L 403 107 Z" fill="#FFE66D" />
+  <circle cx="446" cy="156" r="6" fill="#00F5D4" />
+  <circle cx="72" cy="396" r="7" fill="#FFE66D" />
+</svg>
