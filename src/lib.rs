@@ -8,6 +8,7 @@ pub mod decode;
 pub mod exif;
 pub mod icons;
 pub mod library;
+pub mod settings;
 pub mod theme;
 pub mod trash;
 pub mod viewer;

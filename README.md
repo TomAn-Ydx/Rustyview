@@ -22,6 +22,8 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
   (with Undo toast), fullscreen, keyboard shortcuts, about
 - **Light and dark themes** — toggle with the sun/moon button
+- **Remembered preferences** — theme and info-panel state persist in
+  `~/.config/rustyview/settings.json` between launches
 - **Formats** — JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF, ICO, TGA,
   PNM/PBM/PPM/PGM, HDR, QOI
 
@@ -87,6 +89,7 @@ instead.
 | `src/library.rs` | folder scan + sorted image list |
 | `src/exif.rs` | EXIF and file metadata for the info panel |
 | `src/theme.rs` | light/dark color palettes |
+| `src/settings.rs` | persisted preferences (`~/.config/rustyview/settings.json`) |
 | `src/icons.rs` | inline SVG icon set, tinted per theme |
 | `src/trash.rs` | FreeDesktop trash move/restore (for the Undo toast) |
 

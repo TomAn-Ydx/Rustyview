@@ -22,8 +22,18 @@ fn write_test_images(dir: &Path) {
     }
 }
 
+/// Point the settings file at a temp location so tests never touch (or are
+/// affected by) the user's real config. Same value in every test: the env
+/// var is process-wide and the tests run in parallel.
+fn use_test_config() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("rustyview-test-config");
+    std::env::set_var("RUSTYVIEW_CONFIG_DIR", &dir);
+    dir.join("settings.json")
+}
+
 #[gpui::test]
 fn opens_a_single_image_file(cx: &mut TestAppContext) {
+    use_test_config();
     let dir = std::env::temp_dir().join(format!("rustyview-test-file-{}", std::process::id()));
     write_test_images(&dir);
 
@@ -110,6 +120,11 @@ fn trash_move_and_restore_round_trip() {
 
 #[gpui::test]
 fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
+    let config = use_test_config();
+    // Seed persisted preferences so we can check they are restored on launch
+    // and re-saved when toggled.
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "{\n  \"dark\": false,\n  \"show_info\": true\n}").unwrap();
     let dir = std::env::temp_dir().join(format!("rustyview-test-{}", std::process::id()));
     write_test_images(&dir);
 
@@ -123,6 +138,16 @@ fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
     });
     let viewer = viewer.unwrap();
     app.set_root_view(viewer.clone());
+
+    // Preferences from the settings file are restored on launch.
+    let (info_at_start, dark_at_start) = cx.read_entity(&viewer, |viewer, _| {
+        (viewer.info_visible(), viewer.dark_theme())
+    });
+    assert!(info_at_start, "show_info should be restored from the settings file");
+    assert!(
+        !dark_at_start,
+        "theme should be restored from the settings file"
+    );
 
     let current_name = |cx: &mut TestAppContext| {
         cx.read_entity(&viewer, |viewer, _| {
@@ -144,11 +169,27 @@ fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(window.into(), "left");
     assert_eq!(current_name(cx), Some("image-0.png".to_string()));
 
-    // Info panel toggle.
-    cx.simulate_keystrokes(window.into(), "i");
-    assert!(cx.read_entity(&viewer, |viewer, _| viewer.info_visible()));
+    // Info panel toggle, persisted to the settings file.
     cx.simulate_keystrokes(window.into(), "i");
     assert!(!cx.read_entity(&viewer, |viewer, _| viewer.info_visible()));
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("\"show_info\": false"),
+        "closing the info panel should be saved to the settings file"
+    );
+    cx.simulate_keystrokes(window.into(), "i");
+    assert!(cx.read_entity(&viewer, |viewer, _| viewer.info_visible()));
+
+    // Theme toggle, persisted as well.
+    cx.update_entity(&viewer, |viewer, cx| viewer.toggle_theme(cx));
+    assert!(cx.read_entity(&viewer, |viewer, _| viewer.dark_theme()));
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("\"dark\": true"),
+        "the theme choice should be saved to the settings file"
+    );
 
     // Zoom and rotation.
     cx.simulate_keystrokes(window.into(), "=");

@@ -16,6 +16,7 @@ use crate::decode::{self, DecodeRequest};
 use crate::exif::{self, ImageInfo};
 use crate::icons;
 use crate::library::{self, ImageEntry, Library};
+use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::trash::{self, TrashRecord};
 
@@ -118,6 +119,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::load();
         let mut this = Self {
             library: None,
             index: 0,
@@ -128,13 +130,13 @@ impl Viewer {
             drag: None,
             canvas_size: size(px(0.0), px(0.0)),
             scale_factor: 1.0,
-            show_info: false,
+            show_info: settings.show_info,
             info: None,
             info_task: None,
             slideshow_task: None,
             focus_handle: cx.focus_handle(),
             window_handle: None,
-            dark: true,
+            dark: settings.dark,
             menu_open: false,
             zoom_menu_open: false,
             overlay: None,
@@ -314,12 +316,23 @@ impl Viewer {
 
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
         self.show_info = !self.show_info;
+        self.persist_settings();
         cx.notify();
     }
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.dark = !self.dark;
+        self.persist_settings();
         cx.notify();
+    }
+
+    /// Remember the current preferences for the next launch.
+    fn persist_settings(&self) {
+        Settings {
+            dark: self.dark,
+            show_info: self.show_info,
+        }
+        .save();
     }
 
     pub fn toggle_slideshow(&mut self, cx: &mut Context<Self>) {
