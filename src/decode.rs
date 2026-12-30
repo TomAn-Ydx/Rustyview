@@ -124,6 +124,21 @@ pub fn to_png_bytes(image: &RgbaImage) -> anyhow::Result<Vec<u8>> {
     Ok(cursor.into_inner())
 }
 
+/// Wrap an in-memory RGBA buffer (e.g. an applied crop) as a gpui
+/// `RenderImage`, swapping to the BGRA layout gpui expects.
+pub fn render_image_from(buffer: RgbaImage) -> Arc<RenderImage> {
+    let mut buffer = buffer;
+    for pixel in buffer.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![Frame::from_parts(
+        buffer,
+        0,
+        0,
+        image::Delay::from_saturating_duration(std::time::Duration::ZERO),
+    )]))
+}
+
 /// gpui asset wrapper around [`decode`].
 ///
 /// gpui runs `Asset::load` on its background executor and caches the result

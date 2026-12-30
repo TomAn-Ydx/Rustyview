@@ -14,6 +14,7 @@ use gpui::{
     prelude::*, px, rgb, size, svg,
 };
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, ValueMapping};
+use image::RgbaImage;
 
 use crate::crop::{self, CropRect, CropState, Handle as CropHandle, Ratio};
 use crate::decode::{self, DecodeRequest};
@@ -181,6 +182,16 @@ pub struct Viewer {
     save_menu_open: bool,
     /// The "save changes?" confirmation is open over the crop editor.
     crop_prompt: bool,
+    /// In-editor working pixels after an applied crop. The file on disk is
+    /// untouched until an explicit save; this only lives for the session.
+    applied: Option<AppliedEdit>,
+}
+
+/// Pixels produced by an applied crop: the gpui render image for display
+/// and the RGBA buffer the save pipeline writes from.
+struct AppliedEdit {
+    render: Arc<gpui::RenderImage>,
+    buffer: RgbaImage,
 }
 
 impl Viewer {
@@ -239,6 +250,7 @@ impl Viewer {
             decode_generation: 0,
             save_menu_open: false,
             crop_prompt: false,
+            applied: None,
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -525,6 +537,7 @@ impl Viewer {
         self.crop_drag = None;
         self.save_menu_open = false;
         self.crop_prompt = false;
+        self.applied = None;
         // Keep the current zoom/pan: entering the editor should not move
         // the view under the user's hands.
         cx.notify();
@@ -536,12 +549,65 @@ impl Viewer {
             self.crop_drag = None;
             self.save_menu_open = false;
             self.crop_prompt = false;
+            self.applied = None;
             cx.notify();
         }
     }
 
-    /// True when the working crop state differs from the untouched image.
+    /// Bake the current crop (and rotation/flips) into the in-editor
+    /// working image. Nothing touches the disk — only Save writes files —
+    /// and the view keeps its zoom/pan.
+    pub fn apply_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let Some(crop) = self.crop else {
+            return;
+        };
+        let base = self.applied.as_ref().map(|applied| applied.buffer.clone());
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let buffer = match base {
+                        Some(buffer) => buffer,
+                        None => image::ImageReader::open(&entry.path)?.decode()?.to_rgba8(),
+                    };
+                    Ok::<RgbaImage, anyhow::Error>(crop::edited_from(buffer, &crop))
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Ok(buffer) => {
+                    let (w, h) = buffer.dimensions();
+                    viewer.applied = Some(AppliedEdit {
+                        render: decode::render_image_from(buffer.clone()),
+                        buffer,
+                    });
+                    if let Some(crop) = &mut viewer.crop {
+                        crop.rotation = 0;
+                        crop.flip_h = false;
+                        crop.flip_v = false;
+                        crop.ratio = Ratio::Free;
+                        crop.base = (w as f32, h as f32);
+                        crop.rect = CropRect::full(crop.base);
+                    }
+                    viewer.save_menu_open = false;
+                    viewer.show_toast("Crop applied".into(), None, cx);
+                }
+                Err(err) => {
+                    log::error!("crop apply failed: {err}");
+                    viewer.show_toast(format!("Could not apply: {err}").into(), None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// True when the working image differs from the file on disk.
     fn crop_is_dirty(&self) -> bool {
+        if self.applied.is_some() {
+            return true;
+        }
         match &self.crop {
             Some(crop) => {
                 crop.rect != CropRect::full(crop.base)
@@ -550,6 +616,15 @@ impl Viewer {
                     || crop.flip_v
             }
             None => false,
+        }
+    }
+
+    /// Dimensions of the working image: the applied crop's pixels when
+    /// there are any, otherwise the file's.
+    fn working_dimensions(&self) -> (u32, u32) {
+        match &self.applied {
+            Some(applied) => applied.buffer.dimensions(),
+            None => self.current_dimensions(),
         }
     }
 
@@ -589,7 +664,7 @@ impl Viewer {
     }
 
     pub fn crop_set_ratio(&mut self, cx: &mut Context<Self>, ratio: Ratio) {
-        let dims = self.current_dimensions();
+        let dims = self.working_dimensions();
         if let Some(crop) = &mut self.crop {
             crop.ratio = ratio;
             crop.refit(dims);
@@ -602,6 +677,7 @@ impl Viewer {
         let (w, h) = self.current_dimensions();
         self.crop = Some(CropState::new((w as f32, h as f32), 0, false, false));
         self.save_menu_open = false;
+        self.applied = None;
         cx.notify();
     }
 
@@ -615,11 +691,15 @@ impl Viewer {
         let Some(crop) = self.crop else {
             return;
         };
+        let base = self.applied.as_ref().map(|applied| applied.buffer.clone());
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let edited = crop::edited_image(&entry.path, &crop)?;
+                    let edited = match base {
+                        Some(buffer) => crop::edited_from(buffer, &crop),
+                        None => crop::edited_image(&entry.path, &crop)?,
+                    };
                     crop::save_image(&entry.path, &edited)?;
                     anyhow::Ok(edited.dimensions())
                 })
@@ -641,6 +721,7 @@ impl Viewer {
                     }
                     viewer.crop = None;
                     viewer.crop_drag = None;
+                    viewer.applied = None;
                     viewer.rotation = 0;
                     viewer.flip = false;
                     viewer.zoom = Zoom::Fit;
@@ -667,6 +748,7 @@ impl Viewer {
         let Some(crop) = self.crop else {
             return;
         };
+        let base = self.applied.as_ref().map(|applied| applied.buffer.clone());
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let stem = entry
                 .path
@@ -690,7 +772,10 @@ impl Viewer {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let edited = crop::edited_image(&entry.path, &crop)?;
+                    let edited = match base {
+                        Some(buffer) => crop::edited_from(buffer, &crop),
+                        None => crop::edited_image(&entry.path, &crop)?,
+                    };
                     crop::save_image(&save_path, &edited)
                 })
                 .await;
@@ -958,16 +1043,20 @@ impl Viewer {
             return;
         };
         let request = self.decode_request(entry.path);
-        // In crop mode the clipboard gets what is on screen: the cropped,
-        // rotated and flipped pixels.
+        // In crop mode the clipboard gets what is on screen: the working
+        // pixels (applied crop included), then the current edit on top.
         let crop = self.crop;
+        let base = self.applied.as_ref().map(|applied| applied.buffer.clone());
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let image = decode::decode_flat(&request)?;
+                    let image = match base {
+                        Some(buffer) => buffer,
+                        None => decode::decode_flat(&request)?,
+                    };
                     let image = match crop {
-                        Some(crop) => crop::crop_buffer(image, crop.rect),
+                        Some(crop) => crop::edited_from(image, &crop),
                         None => image,
                     };
                     decode::to_png_bytes(&image)
@@ -1848,7 +1937,13 @@ impl Viewer {
 
         let request = self.decode_request(entry.path.clone());
 
-        match window.use_asset::<decode::ImageAsset>(&request, cx) {
+        // An applied crop replaces the decoded file pixels for the session.
+        let asset: Option<Result<Arc<gpui::RenderImage>, String>> = self
+            .applied
+            .as_ref()
+            .map(|applied| Ok(applied.render.clone()))
+            .or_else(|| window.use_asset::<decode::ImageAsset>(&request, cx));
+        match asset {
             Some(Ok(render_image)) => {
                 let image_size = render_image.size(0);
                 let scale = self.scale_factor.max(0.01);
@@ -2049,7 +2144,7 @@ impl Viewer {
                     .cursor_pointer()
                     .child(icon_svg("check", ink, 22.0))
                     .on_click(move |_: &ClickEvent, _window, cx| {
-                        root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                        root.update(cx, |viewer, cx| viewer.apply_crop(cx));
                     }),
             );
         }
@@ -2062,7 +2157,7 @@ impl Viewer {
         let ratio = self.crop.map(|crop| crop.ratio).unwrap_or(Ratio::Free);
         let flip_h = self.crop.map(|crop| crop.flip_h).unwrap_or(false);
         let flip_v = self.crop.map(|crop| crop.flip_v).unwrap_or(false);
-        let (ow, oh) = self.current_dimensions();
+        let (ow, oh) = self.working_dimensions();
         let original_aspect = ow as f32 / oh as f32;
 
         div()

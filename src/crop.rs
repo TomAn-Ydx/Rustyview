@@ -381,11 +381,9 @@ pub fn crop_buffer(buffer: RgbaImage, rect: CropRect) -> RgbaImage {
     imageops::crop_imm(&buffer, x, y, w, h).to_image()
 }
 
-/// Decode `path`, apply the working rotation/flips and crop, returning the
-/// exact pixel buffer the save will write.
-pub fn edited_image(path: &Path, state: &CropState) -> anyhow::Result<RgbaImage> {
-    let mut buffer = image::ImageReader::open(path)?.decode()?.to_rgba8();
-    buffer = match state.rotation {
+/// Apply the working rotation/flips/crop to an already decoded buffer.
+pub fn edited_from(buffer: RgbaImage, state: &CropState) -> RgbaImage {
+    let mut buffer = match state.rotation {
         90 => imageops::rotate90(&buffer),
         180 => imageops::rotate180(&buffer),
         270 => imageops::rotate270(&buffer),
@@ -397,7 +395,14 @@ pub fn edited_image(path: &Path, state: &CropState) -> anyhow::Result<RgbaImage>
     if state.flip_v {
         buffer = imageops::flip_vertical(&buffer);
     }
-    Ok(crop_buffer(buffer, state.rect))
+    crop_buffer(buffer, state.rect)
+}
+
+/// Decode `path`, apply the working rotation/flips and crop, returning the
+/// exact pixel buffer the save will write.
+pub fn edited_image(path: &Path, state: &CropState) -> anyhow::Result<RgbaImage> {
+    let buffer = image::ImageReader::open(path)?.decode()?.to_rgba8();
+    Ok(edited_from(buffer, state))
 }
 
 /// Write `image` to `path`, picking the encoder from the extension. JPEG
