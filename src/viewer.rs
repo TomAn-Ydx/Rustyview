@@ -709,6 +709,7 @@ impl Viewer {
                         "folder-open",
                         TOOLBAR_ICON,
                         false,
+                        "Open folder (Ctrl+O)",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.open_folder_dialog(cx)),
                     ))
                     .child(icon_button(
@@ -718,6 +719,7 @@ impl Viewer {
                         "scan",
                         TOOLBAR_ICON,
                         false,
+                        "Fullscreen (F11)",
                         |_root, window, _cx| window.toggle_fullscreen(),
                     ))
                     .child(icon_button(
@@ -727,6 +729,11 @@ impl Viewer {
                         if self.dark { "moon" } else { "sun" },
                         TOOLBAR_ICON,
                         false,
+                        if self.dark {
+                            "Switch to light theme"
+                        } else {
+                            "Switch to dark theme"
+                        },
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_theme(cx)),
                     )),
             )
@@ -752,6 +759,7 @@ impl Viewer {
                         "crop",
                         TOOLBAR_ICON,
                         false,
+                        "Crop (not yet implemented)",
                         |root, _window, cx| {
                             root.update(cx, |viewer, cx| {
                                 viewer.show_toast("Editing is not implemented yet".into(), None, cx);
@@ -765,6 +773,7 @@ impl Viewer {
                         "info",
                         TOOLBAR_ICON,
                         self.show_info,
+                        "Info panel (i)",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_info(cx)),
                     ))
                     .child(icon_button(
@@ -774,6 +783,7 @@ impl Viewer {
                         "menu",
                         TOOLBAR_ICON,
                         self.menu_open,
+                        "Menu",
                         |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_menu(cx)),
                     )),
             )
@@ -867,6 +877,7 @@ impl Viewer {
                 "chevron-left",
                 PILL_ICON,
                 false,
+                "Previous image (←)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_previous(cx));
                 },
@@ -878,6 +889,7 @@ impl Viewer {
                 "chevron-right",
                 PILL_ICON,
                 false,
+                "Next image (→)",
                 |root, _window, cx| {
                     root.update(cx, |viewer, cx| viewer.go_next(cx));
                 },
@@ -903,6 +915,7 @@ impl Viewer {
                 "zoom-in",
                 PILL_ICON,
                 false,
+                "Zoom in (+)",
                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.zoom_in(cx)),
             ))
             .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
@@ -913,6 +926,7 @@ impl Viewer {
                 "chevron-down",
                 PILL_ICON,
                 self.zoom_menu_open,
+                "Zoom options",
                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_menu(cx)),
             ))
             .when(self.zoom_menu_open, |this| {
@@ -1163,6 +1177,7 @@ impl Viewer {
                                 "x",
                                 PILL_ICON,
                                 false,
+                                "Close",
                                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.set_overlay(None, cx)),
                             )),
                     )
@@ -1401,6 +1416,7 @@ impl Render for Viewer {
 // --- small building blocks ---------------------------------------------------
 
 /// Square icon button with hover/active background, used in toolbar and pills.
+#[allow(clippy::too_many_arguments)]
 fn icon_button(
     id: &'static str,
     root: &Entity<Viewer>,
@@ -1408,9 +1424,13 @@ fn icon_button(
     icon: &str,
     icon_size: f32,
     active: bool,
+    tooltip: &str,
     on_click: impl Fn(&Entity<Viewer>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let root = root.clone();
+    let tooltip_bg = theme.text;
+    let tooltip_fg = theme.window_bg;
+    let tooltip_text = tooltip.to_string();
     div()
         .id(id)
         .w(px(32.0))
@@ -1420,12 +1440,45 @@ fn icon_button(
         .justify_center()
         .rounded_md()
         .cursor_pointer()
+        .tooltip(move |_window, cx| {
+            let label = TooltipLabel {
+                text: tooltip_text.clone(),
+                bg: tooltip_bg,
+                fg: tooltip_fg,
+            };
+            cx.new(|_| label).into()
+        })
         .when(active, |style| style.bg(rgb(theme.active)))
         .hover(move |style| {
             style.bg(rgb(if active { theme.active } else { theme.hover }))
         })
         .child(icon_svg(icon, theme.text, icon_size))
         .on_click(move |_: &ClickEvent, window, cx| on_click(&root, window, cx))
+}
+
+/// Floating label gpui's native tooltip shows while a button is hovered.
+/// Inverted colours keep it readable in both themes.
+struct TooltipLabel {
+    text: String,
+    bg: u32,
+    fg: u32,
+}
+
+impl Render for TooltipLabel {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .bg(rgb(self.bg))
+            .text_color(rgb(self.fg))
+            .text_sm()
+            .child(self.text.clone())
+    }
 }
 
 /// One inline SVG icon, tinted and sized. gpui paints SVGs using the
