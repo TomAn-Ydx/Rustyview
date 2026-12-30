@@ -96,6 +96,49 @@ fn exif_fields_are_extracted() {
     assert!(info.modified.is_some());
 }
 
+/// EXIF must be extracted from every format that can carry it, and the row
+/// list must stay free of duplicates (double ISO tags, repeated date stamps).
+#[test]
+fn exif_rows_are_unique_per_format() {
+    let fixture = |name: &str| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    };
+
+    for name in ["jpg", "png", "webp"] {
+        let info = rustyview::exif::load_info(&fixture(&format!("exif_sample.{name}")));
+        assert!(
+            info.exif_fields
+                .iter()
+                .any(|(label, value)| label == "Camera make" && value == "FixtureCam"),
+            "no EXIF extracted from {name}"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for (label, _) in &info.exif_fields {
+            assert!(
+                seen.insert(label.as_str()),
+                "duplicate row {label:?} in {name}"
+            );
+        }
+    }
+
+    // The dupe fixture carries both ISO tags and DateTime == DateTimeOriginal.
+    let info = rustyview::exif::load_info(&fixture("exif_dupes.jpg"));
+    let iso: Vec<_> = info
+        .exif_fields
+        .iter()
+        .filter(|(label, _)| label == "ISO")
+        .collect();
+    assert_eq!(iso.len(), 1, "both ISO tags should collapse to one row");
+    assert_eq!(iso[0].1, "100");
+    let dates: Vec<_> = info
+        .exif_fields
+        .iter()
+        .filter(|(label, _)| label.starts_with("Date") || label == "Digitized")
+        .collect();
+    assert_eq!(dates.len(), 1, "repeated stamps should collapse to one row");
+    assert_eq!(dates[0].1, "2022:11:06 12:00:00");
+}
+
 #[test]
 fn trash_move_and_restore_round_trip() {
     let dir = std::env::temp_dir().join(format!("rustyview-trash-{}", std::process::id()));

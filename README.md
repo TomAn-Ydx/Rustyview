@@ -20,6 +20,9 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   (with dropdown menu) bottom-right
 - **Card-style info panel** (`i`) — folder, image size / format / file size,
   created / modified stamps, and EXIF details (camera, exposure, ISO, GPS, …)
+  from every format that carries them (JPEG, TIFF, PNG, WebP, HEIF); the row
+  list is deduplicated, so double ISO tags or repeated date stamps collapse
+  to one entry
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
   (with Undo toast), fullscreen, keyboard shortcuts, about
 - **Light and dark themes** — toggle with the sun/moon button

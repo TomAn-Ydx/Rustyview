@@ -58,6 +58,10 @@ fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {
     let mut gps_lon: Option<f64> = None;
     let mut gps_lat_ref = 'N';
     let mut gps_lon_ref = 'E';
+    // Collected separately so the loop can emit one canonical date row.
+    let mut date_time: Option<String> = None;
+    let mut date_original: Option<String> = None;
+    let mut date_digitized: Option<String> = None;
 
     for field in exif.fields() {
         match field.tag {
@@ -68,9 +72,9 @@ fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {
             Tag::Software => push("Software", text(&field.value)),
             Tag::Artist => push("Artist", text(&field.value)),
             Tag::Copyright => push("Copyright", text(&field.value)),
-            Tag::DateTime => push("Date/time", text(&field.value)),
-            Tag::DateTimeOriginal => push("Date taken", text(&field.value)),
-            Tag::DateTimeDigitized => push("Digitized", text(&field.value)),
+            Tag::DateTime => date_time = text(&field.value),
+            Tag::DateTimeOriginal => date_original = text(&field.value),
+            Tag::DateTimeDigitized => date_digitized = text(&field.value),
             Tag::ExposureTime => push("Exposure time", exposure_time(&field.value)),
             Tag::FNumber => push("Aperture", f_number(&field.value)),
             Tag::PhotographicSensitivity | Tag::ISOSpeed => push("ISO", integer(&field.value)),
@@ -97,11 +101,39 @@ fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {
         }
     }
 
+    // One canonical date row: cameras routinely repeat DateTime as
+    // DateTimeOriginal (and sometimes DateTimeDigitized), and printing all
+    // three identical stamps reads as duplicates in the info panel.
+    let taken = date_original.clone().or(date_time);
+    if let Some(value) = &taken {
+        let label = if date_original.is_some() {
+            "Date taken"
+        } else {
+            "Date/time"
+        };
+        push(label, Some(value.clone()));
+    }
+    if let Some(value) = date_digitized {
+        if Some(&value) != taken.as_ref() {
+            push("Digitized", Some(value));
+        }
+    }
+
     if let (Some(lat), Some(lon)) = (gps_lat, gps_lon) {
         let lat = if gps_lat_ref == 'S' { -lat } else { lat };
         let lon = if gps_lon_ref == 'W' { -lon } else { lon };
         fields.push(("GPS".into(), format!("{lat:.6}, {lon:.6}")));
     }
+
+    dedupe(fields);
+}
+
+/// Drop repeated labels: some cameras write both ISO tags (and the date
+/// dedupe above covers the rest), and an exact repeat adds noise. First
+/// occurrence wins, order is preserved.
+fn dedupe(fields: &mut Vec<(String, String)>) {
+    let mut seen_labels = std::collections::HashSet::new();
+    fields.retain(|(label, _)| seen_labels.insert(label.clone()));
 }
 
 // --- value formatters -------------------------------------------------------
