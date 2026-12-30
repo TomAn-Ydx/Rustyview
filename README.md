@@ -12,9 +12,10 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 
 - **Toolbar** under the native titlebar: open folder, fullscreen, light/dark
   theme switch, centered file name, plus crop / info / menu buttons
-- **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse wheel
-  or the zoom pill), pan by dragging, 90° rotation, horizontal flip,
-  animated GIF playback
+- **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse
+  wheel, touchpad scroll or pinch — all anchored on the cursor / pinch
+  centre — or the zoom pill), pan by dragging, 90° rotation, horizontal
+  flip, animated GIF playback
 - **Floating pills** — prev/next navigation bottom-left, zoom controls
   (with dropdown menu) bottom-right
 - **Card-style info panel** (`i`) — folder, image size / format / file size,
@@ -100,7 +101,7 @@ instead.
 - On-disk thumbnail cache (thumbnails are re-decoded per session)
 - File operations: rename, move, copy between folders
 - Editing: crop, resize, rotate-and-save, set as wallpaper
-- Zoom centered on the cursor, image collection view
+- Image collection view
 - Natural (numeric-aware) filename sorting
 
 ## License

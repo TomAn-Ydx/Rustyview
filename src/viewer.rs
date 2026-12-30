@@ -8,8 +8,8 @@ use std::time::Duration;
 use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Entity,
     FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ScrollDelta, ScrollEvent, SharedString, Size, Task, Window, div, img, prelude::*, px, rgb,
-    size, svg,
+    PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Task, TouchPhase, Window, div, img,
+    prelude::*, px, rgb, size, svg,
 };
 
 use crate::decode::{self, DecodeRequest};
@@ -31,6 +31,14 @@ const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
 const TOAST_LINGER: Duration = Duration::from_secs(5);
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 30.0;
+/// Zoom is exponential in the scroll distance, per logical pixel. Making the
+/// step proportional to distance (instead of per event) is what keeps
+/// touchpad and mouse-wheel zoom stable: the total zoom depends on how far
+/// the gesture travelled, not on how many events the device emitted.
+const ZOOM_PER_PIXEL: f32 = 0.0022;
+/// Pixel equivalent of one scroll "line" (a wheel notch), so `Lines` and
+/// `Pixels` deltas produce the same zoom.
+const LINE_AS_PIXELS: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Zoom {
@@ -99,6 +107,9 @@ pub struct Viewer {
     drag: Option<DragState>,
     /// Canvas area in logical pixels, updated every render.
     canvas_size: Size<gpui::Pixels>,
+    /// Logical size of the decoded image, refreshed every render. Anchor-
+    /// preserving zoom needs it to know where the image sits on screen.
+    decoded_logical_size: Option<(f32, f32)>,
     scale_factor: f32,
     show_info: bool,
     info: Option<Arc<ImageInfo>>,
@@ -129,6 +140,7 @@ impl Viewer {
             pan: gpui::Point::default(),
             drag: None,
             canvas_size: size(px(0.0), px(0.0)),
+            decoded_logical_size: None,
             scale_factor: 1.0,
             show_info: settings.show_info,
             info: None,
@@ -388,6 +400,40 @@ impl Viewer {
         };
         let _ = handle.update(cx, |_, window, _| {
             window.toggle_fullscreen();
+        });
+    }
+
+    /// Zoom by `factor` while keeping the image point under `anchor` (window
+    /// coordinates, e.g. the cursor or the pinch centre) fixed on screen.
+    /// Without a known anchor the zoom stays centred.
+    fn apply_zoom(&mut self, factor: f32, anchor: Option<gpui::Point<gpui::Pixels>>) {
+        let Some((image_width, image_height)) = self.decoded_logical_size else {
+            // Nothing decoded yet: nothing sensible to anchor against.
+            return;
+        };
+        let old_level = self.current_zoom_level();
+        let new_level = (old_level * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        if (new_level - old_level).abs() < f32::EPSILON {
+            return;
+        }
+        self.zoom = Zoom::Level(new_level);
+
+        let Some(anchor) = anchor else {
+            return;
+        };
+        // The canvas starts below the toolbar; event positions are window-
+        // relative, so shift the anchor into canvas-local coordinates.
+        self.pan = pan_for_anchor(&AnchorGeometry {
+            canvas_w: self.canvas_size.width.as_f32(),
+            canvas_h: self.canvas_size.height.as_f32(),
+            pan_x: self.pan.x.as_f32(),
+            pan_y: self.pan.y.as_f32(),
+            image_w: image_width,
+            image_h: image_height,
+            old_level,
+            new_level,
+            anchor_x: anchor.x.as_f32(),
+            anchor_y: anchor.y.as_f32() - TOOLBAR_HEIGHT,
         });
     }
 
@@ -749,14 +795,30 @@ impl Viewer {
             .track_focus(&self.focus_handle)
             .on_scroll(cx.listener(
                 |this: &mut Viewer, event: &ScrollEvent, _window, cx| {
-                    // Wheel away from the user (negative delta) zooms in.
-                    let direction = match &event.delta {
+                    // Wheel away from the user (negative delta) zooms in. The
+                    // step is exponential in the travelled distance, so the
+                    // total zoom depends on how far the gesture moved, not on
+                    // how many events the device emitted.
+                    let dy = match &event.delta {
                         ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-                        ScrollDelta::Lines(delta) => delta.y,
+                        ScrollDelta::Lines(delta) => delta.y * LINE_AS_PIXELS,
                     };
-                    let factor = if direction < 0.0 { 1.2 } else { 1.0 / 1.2 };
-                    let level = (this.current_zoom_level() * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-                    this.zoom = Zoom::Level(level);
+                    if dy == 0.0 {
+                        return;
+                    }
+                    this.apply_zoom((-dy * ZOOM_PER_PIXEL).exp(), Some(event.position));
+                    cx.notify();
+                },
+            ))
+            .on_pinch(cx.listener(
+                |this: &mut Viewer, event: &PinchEvent, _window, cx| {
+                    // Fingers spreading (positive delta) zooms in. The scale
+                    // delta is already proportional to finger movement, so it
+                    // is applied as-is around the pinch centre.
+                    if !matches!(event.phase, TouchPhase::Moved) {
+                        return;
+                    }
+                    this.apply_zoom((1.0 + event.delta).clamp(0.25, 4.0), Some(event.position));
                     cx.notify();
                 },
             ))
@@ -1136,6 +1198,7 @@ impl Viewer {
                 let scale = self.scale_factor.max(0.01);
                 let image_width = image_size.width.0 as f32 / scale;
                 let image_height = image_size.height.0 as f32 / scale;
+                self.decoded_logical_size = Some((image_width, image_height));
 
                 let level = match self.zoom {
                     Zoom::Fit => (self.canvas_size.width.as_f32() / image_width)
@@ -1530,4 +1593,83 @@ fn truncate_middle(name: &str, max_chars: usize) -> String {
     let prefix: String = name.chars().take(head).collect();
     let suffix: String = name.chars().skip(count - tail).collect();
     format!("{prefix}…{suffix}")
+}
+/// Everything [`pan_for_anchor`] needs, grouped to keep the signature small.
+#[derive(Clone, Copy)]
+struct AnchorGeometry {
+    canvas_w: f32,
+    canvas_h: f32,
+    pan_x: f32,
+    pan_y: f32,
+    image_w: f32,
+    image_h: f32,
+    old_level: f32,
+    new_level: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+}
+
+/// Pan offset that keeps the image point under the anchor (canvas-local
+/// coordinates) fixed on screen while the zoom level changes from `old_level`
+/// to `new_level`.
+fn pan_for_anchor(g: &AnchorGeometry) -> gpui::Point<gpui::Pixels> {
+    let left = (g.canvas_w - g.image_w * g.old_level) / 2.0 + g.pan_x;
+    let top = (g.canvas_h - g.image_h * g.old_level) / 2.0 + g.pan_y;
+    let ux = (g.anchor_x - left) / g.old_level;
+    let uy = (g.anchor_y - top) / g.old_level;
+    gpui::point(
+        px(g.anchor_x - ux * g.new_level - (g.canvas_w - g.image_w * g.new_level) / 2.0),
+        px(g.anchor_y - uy * g.new_level - (g.canvas_h - g.image_h * g.new_level) / 2.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnchorGeometry, pan_for_anchor};
+
+    #[test]
+    fn anchor_stays_fixed_across_zoom() {
+        let base = AnchorGeometry {
+            canvas_w: 800.0,
+            canvas_h: 600.0,
+            pan_x: 37.0,
+            pan_y: -12.0,
+            image_w: 100.0,
+            image_h: 100.0,
+            old_level: 1.0,
+            new_level: 2.0,
+            anchor_x: 555.0,
+            anchor_y: 213.0,
+        };
+
+        for &(old_level, new_level) in
+            &[(1.0, 2.0), (0.5, 3.7), (4.0, 4.0 / 3.0), (2.0, 0.3)]
+        {
+            let g = AnchorGeometry {
+                old_level,
+                new_level,
+                ..base
+            };
+            let new_pan = pan_for_anchor(&g);
+
+            // Image-space point under the anchor before the zoom ...
+            let left = (g.canvas_w - g.image_w * old_level) / 2.0 + g.pan_x;
+            let top = (g.canvas_h - g.image_h * old_level) / 2.0 + g.pan_y;
+            let (ux, uy) = ((g.anchor_x - left) / old_level, (g.anchor_y - top) / old_level);
+
+            // ... is still under the anchor afterwards.
+            let left =
+                (g.canvas_w - g.image_w * new_level) / 2.0 + new_pan.x.as_f32();
+            let top =
+                (g.canvas_h - g.image_h * new_level) / 2.0 + new_pan.y.as_f32();
+            assert!(
+                ((g.anchor_x - left) / new_level - ux).abs() < 1e-3,
+                "anchor x drifted for {old_level} -> {new_level}"
+            );
+            assert!(
+                ((g.anchor_y - top) / new_level - uy).abs() < 1e-3,
+                "anchor y drifted for {old_level} -> {new_level}"
+            );
+        }
+    }
 }
