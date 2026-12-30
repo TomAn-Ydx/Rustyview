@@ -56,6 +56,11 @@ pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
             if let Some(max_dimension) = request.max_dimension {
                 buffer = downscale(buffer, max_dimension);
             }
+            // gpui stores `RenderImage` buffers as BGRA, so hand it BGRA too
+            // (its own decoders do the same swap).
+            for pixel in buffer.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
             Frame::from_parts(buffer, 0, 0, delay)
         })
         .collect();
@@ -128,5 +133,41 @@ impl Asset for ImageAsset {
         _cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         async move { decode(&source).map_err(|err| format!("{}: {err}", source.path.display())) }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{DecodeRequest, decode};
+
+    /// gpui renders `RenderImage` buffers as BGRA; a red pixel must come out
+    /// as bytes [B, G, R, A] = [0, 0, 255, 255].
+    #[test]
+    fn frames_are_bgra() {
+        let dir = std::env::temp_dir().join(format!("rustyview-bgra-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("red.png");
+        let image = image::ImageBuffer::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 0, 0, 255]),
+        );
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .unwrap();
+
+        let request = DecodeRequest {
+            path: file,
+            rotation: 0,
+            flip_horizontal: false,
+            max_dimension: None,
+        };
+        let render_image = decode(&request).unwrap();
+        assert_eq!(
+            render_image.as_bytes(0).unwrap(),
+            &[0, 0, 255, 255],
+            "red pixel should be stored BGRA"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
