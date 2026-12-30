@@ -10,7 +10,7 @@ use gpui::{
     Entity, KeyDownEvent, TitlebarOptions, WindowBounds, WindowOptions,
     FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, TouchPhase,
-    Window, div, img,
+    Window, canvas, div, img,
     prelude::*, px, rgb, size, svg,
 };
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, ValueMapping};
@@ -1792,49 +1792,54 @@ impl Viewer {
         let rw = crop.rect.width() * s;
         let rh = crop.rect.height() * s;
         let dim = gpui::black().opacity(0.55);
+        // One dim layer for everything outside the rectangle, painted as a
+        // single canvas fill of the four bands around it. Drawing it as one
+        // path (instead of four stacked divs) means the bands share exact
+        // coordinates — no sub-pixel seams, no double dimming — and the
+        // rectangle's interior stays completely clear.
         let mut overlay = div()
             .absolute()
             .inset_0()
-            // Dim everything outside the crop rectangle.
+            .overflow_hidden()
             .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(0.0))
-                    .right(px(0.0))
-                    .h(px(ry))
-                    .bg(dim),
-            )
-            // The bands are anchored straight to the rectangle's edges
-            // (top/bottom/left/right) rather than sized from the measured
-            // canvas: a one-pixel mismatch between the measured canvas and
-            // the laid-out one used to open a seam next to the border.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .top(px(ry + rh))
-                    .bottom(px(0.0))
-                    .bg(dim),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(ry))
-                    .w(px(rx))
-                    .h(px(rh))
-                    .bg(dim),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(rx + rw))
-                    .right(px(0.0))
-                    .top(px(ry))
-                    .h(px(rh))
-                    .bg(dim),
+                canvas(
+                    move |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let cw = bounds.size.width.as_f32();
+                        let ch = bounds.size.height.as_f32();
+                        let (ox, oy) = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+                        let l = rx.max(0.0);
+                        let t = ry.max(0.0);
+                        let r = (rx + rw).min(cw).max(l);
+                        let b = (ry + rh).min(ch).max(t);
+                        let mut path = gpui::PathBuilder::fill();
+                        let mut band = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                            let (x0, y0, x1, y1) = (
+                                x0.max(0.0).min(cw),
+                                y0.max(0.0).min(ch),
+                                x1.max(0.0).min(cw),
+                                y1.max(0.0).min(ch),
+                            );
+                            if x1 <= x0 || y1 <= y0 {
+                                return;
+                            }
+                            path.move_to(gpui::point(px(x0 + ox), px(y0 + oy)));
+                            path.line_to(gpui::point(px(x1 + ox), px(y0 + oy)));
+                            path.line_to(gpui::point(px(x1 + ox), px(y1 + oy)));
+                            path.line_to(gpui::point(px(x0 + ox), px(y1 + oy)));
+                            path.close();
+                        };
+                        band(0.0, 0.0, cw, t);
+                        band(0.0, b, cw, ch);
+                        band(0.0, t, l, b);
+                        band(r, t, cw, b);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, dim);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
             )
             .child(
                 div()

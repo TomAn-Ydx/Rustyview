@@ -224,12 +224,17 @@ fn anchored_rect(
 }
 
 /// A rectangle drawn from `start` to `current`, optionally locked to `ratio`.
+/// Both points are clamped into `base` first, so the selection can never
+/// leave the picture — even when the drag starts on the dimmed area.
 pub fn new_rect(
     start: (f32, f32),
     current: (f32, f32),
     ratio: Option<f32>,
     base: (f32, f32),
 ) -> CropRect {
+    let (bw, bh) = base;
+    let start = (start.0.clamp(0.0, bw), start.1.clamp(0.0, bh));
+    let current = (current.0.clamp(0.0, bw), current.1.clamp(0.0, bh));
     let mut w = (current.0 - start.0).abs();
     let mut h = (current.1 - start.1).abs();
     if let Some(ratio) = ratio {
@@ -448,6 +453,16 @@ mod tests {
         assert_eq!(r, CropRect::new(0.0, 0.0, 50.0, 50.0));
         let r = new_rect((100.0, 50.0), (20.0, 10.0), None, BASE);
         assert_eq!(r, CropRect::new(20.0, 10.0, 100.0, 50.0));
+    }
+
+    #[test]
+    fn new_rect_clamps_to_base() {
+        // A drag that starts and ends outside the picture still yields the
+        // full rectangle, never something beyond the edges.
+        let r = new_rect((-50.0, -50.0), (200.0, 200.0), None, BASE);
+        assert_eq!(r, CropRect::full(BASE));
+        let r = new_rect((-50.0, 10.0), (30.0, 10.0), None, BASE);
+        assert_eq!(r, CropRect::new(0.0, 10.0, 30.0, 18.0));
     }
 
     #[test]
