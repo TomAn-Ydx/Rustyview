@@ -4,7 +4,7 @@
 //! via `svg().data(..)`, so they recolor with the theme without a sprite sheet.
 
 /// Every icon we ship, by id.
-pub const ICONS: [&str; 27] = [
+pub const ICONS: [&str; 28] = [
     "folder",
     "folder-open",
     "scan",
@@ -32,6 +32,7 @@ pub const ICONS: [&str; 27] = [
     "image-landscape",
     "image-portrait",
     "save",
+    "check",
 ];
 
 /// Inner markup of each icon: a 24x24 stroke drawing.
@@ -64,6 +65,7 @@ fn paths(name: &str) -> &'static str {
         "image-landscape" => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M9 7a2 2 0 1 1 0 4 2 2 0 1 1 0-4 M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21",
         "image-portrait" => "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M12 6.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 1 1 0-5 M7.5 18a4.5 4.5 0 0 1 9 0",
         "save" => "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7 M7 3v4a1 1 0 0 0 1 1h7",
+        "check" => "M20 6 9 17l-5-5",
         _ => "",
     }
 }

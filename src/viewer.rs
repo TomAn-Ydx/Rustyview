@@ -1124,7 +1124,7 @@ impl Viewer {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(self.render_canvas(window, cx, theme))
+                    .child(self.render_canvas(&root, window, cx, theme))
                     .child(if self.crop.is_some() {
                         self.render_crop_panel(&root, theme).into_any_element()
                     } else if self.show_info {
@@ -1392,6 +1392,7 @@ impl Viewer {
 
     fn render_canvas(
         &mut self,
+        root: &Entity<Viewer>,
         window: &mut Window,
         cx: &mut Context<Self>,
         theme: &Theme,
@@ -1509,7 +1510,7 @@ impl Viewer {
             )
             .child(self.render_image_content(window, cx, theme))
             .when(cropping, |this| {
-                this.cursor(crop_cursor).child(self.render_crop_overlay(theme))
+                this.cursor(crop_cursor).child(self.render_crop_overlay(root, theme))
             })
     }
 
@@ -1899,7 +1900,7 @@ impl Viewer {
     }
 
     /// Dimming mask, rectangle border and drag handles over the crop.
-    fn render_crop_overlay(&self, theme: &Theme) -> AnyElement {
+    fn render_crop_overlay(&self, root: &Entity<Viewer>, theme: &Theme) -> AnyElement {
         let Some(crop) = self.crop else {
             return div().into_any_element();
         };
@@ -2005,6 +2006,51 @@ impl Viewer {
                     .border_1()
                     .border_color(rgb(theme.card_border))
                     .cursor(handle_cursor(handle)),
+            );
+        }
+        // Once the selection is smaller than the picture, a floating check
+        // button offers to apply it: the cropped area becomes the new
+        // picture (baked into the file, like Save).
+        if crop.rect != CropRect::full(crop.base) {
+            let size = 44.0;
+            let inset = 10.0;
+            let (lo_x, hi_x) = (rx + inset, rx + rw - size - inset);
+            let (lo_y, hi_y) = (ry + inset, ry + rh - size - inset);
+            let bx = if hi_x >= lo_x {
+                rx + rw - size - inset
+            } else {
+                rx + (rw - size) / 2.0
+            };
+            let by = if hi_y >= lo_y {
+                ry + inset
+            } else {
+                ry + (rh - size) / 2.0
+            };
+            let (circle, ink) = if theme.dark {
+                (theme.text, 0x202124)
+            } else {
+                (0x202124, 0xffffff)
+            };
+            let root = root.clone();
+            overlay = overlay.child(
+                div()
+                    .id("crop-apply")
+                    .absolute()
+                    .left(px(bx))
+                    .top(px(by))
+                    .w(px(size))
+                    .h(px(size))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(size / 2.0))
+                    .bg(rgb(circle))
+                    .shadow_md()
+                    .cursor_pointer()
+                    .child(icon_svg("check", ink, 22.0))
+                    .on_click(move |_: &ClickEvent, _window, cx| {
+                        root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                    }),
             );
         }
         overlay.into_any_element()

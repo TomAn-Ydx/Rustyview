@@ -31,9 +31,10 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 - **Crop editor** (crop button) — drag the rectangle (or draw a new one)
   with corner/edge handles, lock it to an aspect ratio (Free, Original,
   Square, 5:4, 4:3, 3:2, 16:9, 9:16, 4:5, 2:3), rotate or flip the working
-  image, and save back over the original or to a new file; `Esc` (or Cancel)
-  leaves the editor — with unsaved edits a *Save Changes?* dialog offers
-  Save / Discard / Cancel first
+  image, and save back over the original or to a new file; once the
+  selection is smaller than the picture a floating ✓ button applies the
+  crop immediately; `Esc` (or Cancel) leaves the editor — with unsaved
+  edits a *Save Changes?* dialog offers Save / Discard / Cancel first
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
   (with Undo toast), fullscreen, keyboard shortcuts and about (each opens as
   its own opaque modal window, dismissible with Esc)
