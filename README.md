@@ -38,8 +38,9 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   editor — with unsaved edits a *Save Changes?* dialog offers Save /
   Discard / Cancel first
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
-  (with Undo toast), fullscreen, keyboard shortcuts and about (each opens as
-  its own opaque modal window, dismissible with Esc)
+  (with Undo toast), fullscreen, keyboard shortcuts and about (modal cards
+  over the viewer that block it until dismissed with Esc, the ✕ or a click
+  outside)
 - **Light and dark themes** — toggle with the sun/moon button
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches

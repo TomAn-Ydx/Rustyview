@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context,
-    Entity, KeyDownEvent, TitlebarOptions, WindowBounds, WindowOptions,
+    AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Entity,
     FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, TouchPhase,
     Window, canvas, div, img,
@@ -79,7 +78,7 @@ enum ZoomMenuItem {
     Fit,
 }
 
-/// Dialogs opened from the hamburger menu, each in its own opaque window.
+/// Dialogs opened from the hamburger menu, shown as in-window modals.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Overlay {
     Shortcuts,
@@ -182,6 +181,8 @@ pub struct Viewer {
     save_menu_open: bool,
     /// The "save changes?" confirmation is open over the crop editor.
     crop_prompt: bool,
+    /// An in-window modal dialog (shortcuts, about) covers the viewer.
+    dialog: Option<Overlay>,
     /// In-editor working pixels after an applied crop. The file on disk is
     /// untouched until an explicit save; this only lives for the session.
     applied: Option<AppliedEdit>,
@@ -264,6 +265,7 @@ impl Viewer {
             decode_generation: 0,
             save_menu_open: false,
             crop_prompt: false,
+            dialog: None,
             applied: None,
             transform_pending: None,
             transforms: Vec::new(),
@@ -416,6 +418,12 @@ impl Viewer {
         cx.notify();
     }
 
+    /// True while a modal dialog covers the window: keyboard actions must
+    /// not reach the viewer behind it (the scrim already blocks the mouse).
+    fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub fn go_next(&mut self, cx: &mut Context<Self>) -> bool {
         self.go(1, cx)
     }
@@ -425,6 +433,9 @@ impl Viewer {
     }
 
     fn go(&mut self, delta: i64, cx: &mut Context<Self>) -> bool {
+        if self.dialog_open() {
+            return false;
+        }
         // Crop edits are per-image; navigating would discard them silently.
         if self.crop.is_some() {
             return false;
@@ -451,17 +462,26 @@ impl Viewer {
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         let level = (self.current_zoom_level() * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         self.zoom = Zoom::Level(level);
         cx.notify();
     }
 
     pub fn zoom_actual(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.zoom = Zoom::Actual;
         cx.notify();
     }
 
     pub fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.zoom = Zoom::Fit;
         self.pan = gpui::Point::default();
         cx.notify();
@@ -480,17 +500,26 @@ impl Viewer {
     }
 
     pub fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.rotation = (self.rotation + 90) % 360;
         cx.notify();
     }
 
     pub fn rotate_counter_clockwise(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.rotation = (self.rotation + 270) % 360;
         cx.notify();
     }
 
     /// Toggle horizontal mirroring of the displayed image.
     pub fn toggle_flip(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.flip = !self.flip;
         cx.notify();
     }
@@ -648,6 +677,10 @@ impl Viewer {
     /// with the "save changes?" modal when there are unsaved edits, leave
     /// silently otherwise. With the modal already open, it just closes.
     pub fn request_exit_crop(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            self.close_dialog(cx);
+            return;
+        }
         if self.crop_prompt {
             self.crop_prompt = false;
             cx.notify();
@@ -810,6 +843,9 @@ impl Viewer {
     }
 
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         self.show_info = !self.show_info;
         self.persist_settings();
         cx.notify();
@@ -831,6 +867,9 @@ impl Viewer {
     }
 
     pub fn toggle_slideshow(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         if self.slideshow_task.is_some() {
             // Dropping the task cancels the slideshow.
             self.slideshow_task = None;
@@ -851,30 +890,17 @@ impl Viewer {
         }));
     }
 
-    /// Open a dialog (keyboard shortcuts, about) as its own opaque window,
-    /// so it reads as a modal instead of a translucent sheet over the canvas.
+    /// Open a dialog (keyboard shortcuts, about) as an in-window modal: a
+    /// scrim covers the whole viewer, blocking it until the dialog closes.
     fn open_dialog(&mut self, kind: Overlay, cx: &mut Context<Self>) {
-        let dark = self.dark;
-        let (title, width, height) = match kind {
-            Overlay::Shortcuts => ("Rustyview — Keyboard Shortcuts", 470.0, 570.0),
-            Overlay::About => ("Rustyview — About", 420.0, 480.0),
-        };
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some(SharedString::from(title)),
-                    ..Default::default()
-                }),
-                app_id: Some("rustyview".to_string()),
-                icon: Some(std::sync::Arc::new(crate::load_window_icon())),
-                focus: true,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|_| DialogView { kind, dark }),
-        )
-        .detach_and_log_err(cx);
+        self.dialog = Some(kind);
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
@@ -962,6 +988,9 @@ impl Viewer {
     /// coordinates, e.g. the cursor or the pinch centre) fixed on screen.
     /// Without a known anchor the zoom stays centred.
     fn apply_zoom(&mut self, factor: f32, anchor: Option<gpui::Point<gpui::Pixels>>) {
+        if self.dialog_open() {
+            return;
+        }
         let Some((image_width, image_height)) = self.decoded_logical_size else {
             // Nothing decoded yet: nothing sensible to anchor against.
             return;
@@ -1043,6 +1072,9 @@ impl Viewer {
 
     /// Native "open folder" dialog, then browse the picked folder.
     pub fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
                 return;
@@ -1055,6 +1087,9 @@ impl Viewer {
 
     /// Copy the current image (with rotation/flip applied) as PNG.
     pub fn copy_image(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         let Some(entry) = self.current().cloned() else {
             return;
         };
@@ -1097,7 +1132,7 @@ impl Viewer {
 
     /// Move the current image to the trash and advance to the next one.
     pub fn move_to_trash(&mut self, cx: &mut Context<Self>) {
-        if self.crop.is_some() {
+        if self.dialog_open() || self.crop.is_some() {
             return;
         }
         let Some(entry) = self.current().cloned() else {
@@ -1275,6 +1310,14 @@ impl Viewer {
             .when(self.crop_prompt, |this| {
                 this.child(self.render_crop_prompt(&root, theme))
             })
+            // The shortcuts/about modal blocks the whole viewer until closed.
+            .when(self.dialog.is_some(), |this| {
+                this.child(self.render_dialog(
+                    &root,
+                    theme,
+                    (window_size.height.as_f32() - 40.0).max(200.0),
+                ))
+            })
     }
 
     /// The "save changes?" confirmation: save / discard / cancel.
@@ -1357,6 +1400,91 @@ impl Viewer {
                             }
                         },
                     )),
+            )
+    }
+
+    /// The shortcuts/about modal: a scrim over the whole viewer blocks the
+    /// mouse, keyboard actions are guarded while a dialog is open, and the
+    /// card itself sits centred above it all.
+    fn render_dialog(
+        &self,
+        root: &Entity<Viewer>,
+        theme: &Theme,
+        max_height: f32,
+    ) -> impl IntoElement {
+        let kind = self.dialog.unwrap_or(Overlay::About);
+        let (title, width) = match kind {
+            Overlay::Shortcuts => ("Keyboard Shortcuts", 470.0),
+            Overlay::About => ("About Rustyview", 420.0),
+        };
+        let dismiss = {
+            let root = root.clone();
+            move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                root.update(cx, |viewer, cx| viewer.close_dialog(cx));
+            }
+        };
+        let close = {
+            let root = root.clone();
+            div()
+                .id("rustyview-dialog-close")
+                .w(px(28.0))
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme.hover)))
+                .child(icon_svg("x", theme.text, PILL_ICON))
+                .on_click(move |_: &ClickEvent, _window, cx| {
+                    root.update(cx, |viewer, cx| viewer.close_dialog(cx));
+                })
+        };
+        div()
+            .id("rustyview-dialog")
+            .absolute()
+            .inset_0()
+            .bg(rgb(theme.scrim).opacity(theme.scrim_opacity()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(dismiss)
+            .child(
+                div()
+                    .id("rustyview-dialog-card")
+                    .w(px(width))
+                    .max_h(px(max_height))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded(px(14.0))
+                    .bg(rgb(theme.card_bg))
+                    .text_color(rgb(theme.text))
+                    .shadow_lg()
+                    // Clicks on the card or its content must not fall
+                    // through to the scrim's click-away dismissal.
+                    .on_click(|_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+                            .child(close),
+                    )
+                    .child(
+                        div()
+                            .id("rustyview-dialog-scroll")
+                            .overflow_y_scroll()
+                            .child(match kind {
+                                Overlay::Shortcuts => render_shortcut_table(theme).into_any_element(),
+                                Overlay::About => render_about(theme).into_any_element(),
+                            }),
+                    ),
             )
     }
 
@@ -2726,66 +2854,6 @@ impl Render for Viewer {
 }
 
 // --- small building blocks ---------------------------------------------------
-
-/// Square icon button with hover/active background, used in toolbar and pills.
-/// Content of a dialog window ([`Viewer::open_dialog`]): fully opaque,
-/// dismissed with Esc, the titlebar close button or the inline Close button.
-struct DialogView {
-    kind: Overlay,
-    dark: bool,
-}
-
-impl Render for DialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(self.dark);
-        let title = match self.kind {
-            Overlay::Shortcuts => "Keyboard Shortcuts",
-            Overlay::About => "About Rustyview",
-        };
-        let focus_handle = cx.focus_handle();
-        let close = div()
-            .id("rustyview-dialog-close")
-            .w(px(28.0))
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(theme.hover)))
-            .child(icon_svg("x", theme.text, PILL_ICON))
-            .on_click(|_: &ClickEvent, window, _cx| window.remove_window());
-
-        div()
-            .id("rustyview-dialog")
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .bg(rgb(theme.window_bg))
-            .text_color(rgb(theme.text))
-            .track_focus(&focus_handle)
-            .on_key_down(|event: &KeyDownEvent, window, _cx| {
-                if event.keystroke.key == "escape" {
-                    window.remove_window();
-                }
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
-                    .child(close),
-            )
-            .child(match self.kind {
-                Overlay::Shortcuts => render_shortcut_table(theme).into_any_element(),
-                Overlay::About => render_about(theme).into_any_element(),
-            })
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 fn icon_button(
