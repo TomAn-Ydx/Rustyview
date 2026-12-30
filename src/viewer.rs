@@ -138,6 +138,9 @@ pub struct Viewer {
     #[allow(dead_code)] // held for the side effect of staying subscribed
     zoom_slider_sub: Subscription,
     zoom_slider_open: bool,
+    /// 0..1 expansion progress of the zoom slider pill (animated on toggle).
+    zoom_slider_anim: f32,
+    zoom_slider_anim_task: Option<Task<()>>,
     toast: Option<Toast>,
     /// Bumped on every toast so the auto-dismiss task can detect staleness.
     toast_seq: u64,
@@ -191,6 +194,8 @@ impl Viewer {
             zoom_slider,
             zoom_slider_sub,
             zoom_slider_open: false,
+            zoom_slider_anim: 0.0,
+            zoom_slider_anim_task: None,
             toast: None,
             toast_seq: 0,
             info_scroll: gpui::ScrollHandle::new(),
@@ -477,6 +482,7 @@ impl Viewer {
         self.menu_open = !self.menu_open;
         self.zoom_menu_open = false;
         self.zoom_slider_open = false;
+        self.animate_zoom_slider(cx);
         cx.notify();
     }
 
@@ -484,6 +490,7 @@ impl Viewer {
         self.zoom_menu_open = !self.zoom_menu_open;
         self.menu_open = false;
         self.zoom_slider_open = false;
+        self.animate_zoom_slider(cx);
         cx.notify();
     }
 
@@ -492,6 +499,7 @@ impl Viewer {
         self.zoom_slider_open = !self.zoom_slider_open;
         self.menu_open = false;
         self.zoom_menu_open = false;
+        self.animate_zoom_slider(cx);
         cx.notify();
     }
 
@@ -500,8 +508,45 @@ impl Viewer {
             self.menu_open = false;
             self.zoom_menu_open = false;
             self.zoom_slider_open = false;
+            self.animate_zoom_slider(cx);
             cx.notify();
         }
+    }
+
+    /// Step the pill expansion progress toward its target (open or closed);
+    /// ~110 ms per direction, restarted fresh on every toggle so mid-flight
+    /// reversals just steer toward the new target.
+    fn animate_zoom_slider(&mut self, cx: &mut Context<Self>) {
+        if self.zoom_slider_anim_task.is_some() {
+            return;
+        }
+        self.zoom_slider_anim_task =
+            Some(cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                loop {
+                    // update() errs once the entity is gone: stop then.
+                    let settled = this
+                        .update(cx, |viewer, cx| {
+                            const STEP: f32 = 0.14;
+                            let target = if viewer.zoom_slider_open { 1.0 } else { 0.0 };
+                            if (viewer.zoom_slider_anim - target).abs() <= STEP {
+                                viewer.zoom_slider_anim = target;
+                                viewer.zoom_slider_anim_task = None;
+                                cx.notify();
+                                true
+                            } else {
+                                viewer.zoom_slider_anim +=
+                                    (target - viewer.zoom_slider_anim).signum() * STEP;
+                                cx.notify();
+                                false
+                            }
+                        })
+                        .unwrap_or(true);
+                    if settled {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+            }));
     }
 
     /// Window-level action (F11): fullscreen on our own window.
@@ -776,7 +821,7 @@ impl Viewer {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(self.render_canvas(window, cx, &root, theme))
+                    .child(self.render_canvas(window, cx, theme))
                     .child(if self.show_info {
                         self.render_info_panel(&root, theme).into_any_element()
                     } else {
@@ -795,6 +840,10 @@ impl Viewer {
                                 }),
                         )
                     })
+                    // Pills paint (and hit-test) above the scrim so they stay
+                    // usable — and toggleable — while a popover is open.
+                    .child(self.render_nav_pill(&root, theme))
+                    .child(self.render_zoom_pill(&root, theme))
                     .when(self.menu_open, |this| {
                         let root = root.clone();
                         this.child(self.render_menu(&root, theme))
@@ -942,7 +991,6 @@ impl Viewer {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        root: &Entity<Viewer>,
         theme: &Theme,
     ) -> impl IntoElement {
         div()
@@ -1003,8 +1051,6 @@ impl Viewer {
                 }),
             )
             .child(self.render_image_content(window, cx, theme))
-            .child(self.render_nav_pill(root, theme))
-            .child(self.render_zoom_pill(root, theme))
     }
 
     fn render_nav_pill(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
@@ -1046,9 +1092,21 @@ impl Viewer {
     }
 
     fn render_zoom_pill(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        // The pill lives in the row above the click-away scrim (so it stays
+        // interactive while a popover is open); with the info panel open the
+        // canvas ends at the panel edge, hence the offset.
+        let right = if self.show_info {
+            INFO_PANEL_WIDTH + 16.0
+        } else {
+            16.0
+        };
+        // Expansion progress, smoothstepped for the open/close animation.
+        let anim = self.zoom_slider_anim;
+        let eased = anim * anim * (3.0 - 2.0 * anim);
+        let slider_shown = self.zoom_slider_open || eased > 0.001;
         div()
             .absolute()
-            .right(px(16.0))
+            .right(px(right))
             .bottom(px(16.0))
             .flex()
             .items_center()
@@ -1067,31 +1125,42 @@ impl Viewer {
                 "Zoom slider",
                 |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_slider(cx)),
             ))
-            .when(self.zoom_slider_open, |this| {
-                this.child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
-                    .child(
-                        div()
-                            .w(px(150.0))
-                            .flex()
-                            .items_center()
-                            .child(
-                                Slider::new(&self.zoom_slider)
-                                    .flex_1()
-                                    .bg(rgb(theme.accent))
-                                    .text_color(rgb(theme.accent_text))
-                                    .rounded(px(4.0)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(46.0))
-                            .text_sm()
-                            .text_color(rgb(theme.text_muted))
-                            .child(format!(
-                                "{}%",
-                                (self.current_zoom_level() * 100.0).round() as i32
-                            )),
-                    )
+            .when(slider_shown, |this| {
+                // Fixed-width inner content inside a clipping wrapper whose
+                // width follows the animation: the slider slides open/closed.
+                this.child(
+                    div()
+                        .w(px(209.0 * eased))
+                        .opacity(eased)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Slider::new(&self.zoom_slider)
+                                        .flex_1()
+                                        .bg(rgb(theme.accent))
+                                        .text_color(rgb(theme.accent_text))
+                                        .rounded(px(4.0)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(58.0))
+                                .text_sm()
+                                .whitespace_nowrap()
+                                .text_color(rgb(theme.text_muted))
+                                .child(format!(
+                                    "{}%",
+                                    (self.current_zoom_level() * 100.0).round() as i32
+                                )),
+                        ),
+                )
             })
             .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
             .child(icon_button(
