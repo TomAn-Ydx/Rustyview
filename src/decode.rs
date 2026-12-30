@@ -23,8 +23,10 @@ pub struct DecodeRequest {
     pub path: PathBuf,
     /// Clockwise rotation in degrees: one of 0, 90, 180, 270.
     pub rotation: u16,
+    /// Mirror the image horizontally.
+    pub flip_horizontal: bool,
     /// If set, the longest side is downscaled to at most this many pixels.
-    /// Used for sidebar thumbnails.
+    /// Used for thumbnails and the info panel preview.
     pub max_dimension: Option<u32>,
 }
 
@@ -48,6 +50,9 @@ pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
             let delay = frame.delay();
             let mut buffer = frame.into_buffer();
             buffer = rotate(&buffer, request.rotation);
+            if request.flip_horizontal {
+                buffer = imageops::flip_horizontal(&buffer);
+            }
             if let Some(max_dimension) = request.max_dimension {
                 buffer = downscale(buffer, max_dimension);
             }
@@ -77,6 +82,30 @@ fn downscale(image: RgbaImage, max_dimension: u32) -> RgbaImage {
     let width = ((width as f64) * scale).round().max(1.0) as u32;
     let height = ((height as f64) * scale).round().max(1.0) as u32;
     imageops::resize(&image, width, height, imageops::FilterType::Triangle)
+}
+
+/// Decode the first frame with rotation/flip applied, at full resolution.
+/// Used for clipboard export, where thumbnails and caching do not matter.
+pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
+    let mut buffer = ImageReader::open(&request.path)?.decode()?.to_rgba8();
+    buffer = rotate(&buffer, request.rotation);
+    if request.flip_horizontal {
+        buffer = imageops::flip_horizontal(&buffer);
+    }
+    Ok(buffer)
+}
+
+/// Encode an RGBA image as PNG bytes.
+pub fn to_png_bytes(image: &RgbaImage) -> anyhow::Result<Vec<u8>> {
+    use image::ImageEncoder;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    image::codecs::png::PngEncoder::new(&mut cursor).write_image(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        image::ColorType::Rgba8.into(),
+    )?;
+    Ok(cursor.into_inner())
 }
 
 /// gpui asset wrapper around [`decode`].

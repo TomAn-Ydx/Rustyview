@@ -6,19 +6,22 @@ built on [gpui](https://gpui.rs) — the GPU-accelerated UI framework from Zed.
 No C++, no KDE Frameworks: decoding, rotation, thumbnails and metadata all run on
 pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 
-![Rustyview showing a folder of test images](docs/screenshot.png)
+![Rustyview in its dark theme](docs/screenshot.png)
 
-## Features (MVP)
+## Features
 
-- **Folder browsing** — sidebar with virtualized list, thumbnails and names;
-  open a folder from the command line or with `Ctrl+O` (native file dialog)
-- **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse wheel,
-  `+`/`-`), pan by dragging, rotation in 90° steps, animated GIF playback
-- **Navigation** — arrow keys / space / PageUp / PageDown, stops at the ends
-- **Info panel** (`i`) — EXIF metadata: camera, lens, exposure time, aperture,
-  ISO, focal length (+35 mm equiv.), date taken, GPS coordinates, …
-- **Slideshow** (`s`) — advances every 5 seconds
-- **Status bar** — file name, position in folder, dimensions, zoom, rotation
+- **Toolbar** under the native titlebar: open folder, fullscreen, light/dark
+  theme switch, centered file name, plus crop / info / menu buttons
+- **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse wheel
+  or the zoom pill), pan by dragging, 90° rotation, horizontal flip,
+  animated GIF playback
+- **Floating pills** — prev/next navigation bottom-left, zoom controls
+  (with dropdown menu) bottom-right
+- **Card-style info panel** (`i`) — folder, image size / format / file size,
+  created / modified stamps, and EXIF details (camera, exposure, ISO, GPS, …)
+- **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
+  (with Undo toast), fullscreen, keyboard shortcuts, about
+- **Light and dark themes** — toggle with the sun/moon button
 - **Formats** — JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF, ICO, TGA,
   PNM/PBM/PPM/PGM, HDR, QOI
 
@@ -34,6 +37,9 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 | `r` / `Shift+R` | rotate clockwise / counter-clockwise |
 | `s` | toggle slideshow |
 | `i` | toggle info panel |
+| `Ctrl+C` | copy image to clipboard |
+| `Del` | move to trash (Undo from the toast) |
+| `F11` | fullscreen |
 | `Ctrl+O` | open folder… |
 | `Ctrl+Q` | quit |
 
@@ -42,31 +48,34 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 ```sh
 cargo run -- /path/to/photos        # browse a folder
 cargo run -- /path/to/photo.jpg     # open one image (its folder is browsed)
-cargo test                          # headless key-binding / EXIF tests
+cargo test                          # headless key-binding / EXIF / trash tests
 ```
 
-Requires a Linux with Wayland or X11 and fontconfig; on other platforms the
-`gpui_platform` features in `Cargo.toml` control the windowing backend.
+Requires Linux with Wayland or X11 and fontconfig; the `gpui_platform`
+features in `Cargo.toml` control the windowing backend.
 
 ## Architecture
 
 | Module | Responsibility |
 |---|---|
 | `src/main.rs` | thin binary entry point |
-| `src/lib.rs` | app wiring: actions, key bindings, menus, window |
-| `src/viewer.rs` | the window: sidebar, canvas, info panel, status bar |
-| `src/decode.rs` | file → `RenderImage` (rotation, thumbnails, GIF frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
+| `src/lib.rs` | app wiring: actions, key bindings, window |
+| `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
+| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
 | `src/library.rs` | folder scan + sorted image list |
-| `src/exif.rs` | EXIF extraction and human-readable formatting |
+| `src/exif.rs` | EXIF and file metadata for the info panel |
+| `src/theme.rs` | light/dark color palettes |
+| `src/icons.rs` | inline SVG icon set, tinted per theme |
+| `src/trash.rs` | FreeDesktop trash move/restore (for the Undo toast) |
 
 ## Roadmap (what Gwenview has that rustyview doesn't yet)
 
 - AVIF / JPEG-XL decoding, animated WebP
 - Honoring EXIF orientation on display
 - On-disk thumbnail cache (thumbnails are re-decoded per session)
-- File operations: rename, move, copy, delete
+- File operations: rename, move, copy between folders
 - Editing: crop, resize, rotate-and-save, set as wallpaper
-- Zoom centered on the cursor, fullscreen mode, image collection view
+- Zoom centered on the cursor, image collection view
 - Natural (numeric-aware) filename sorting
 
 ## License

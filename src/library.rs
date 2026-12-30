@@ -80,3 +80,16 @@ fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
         .map(|byte| byte.to_ascii_lowercase())
         .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
+
+/// Human-facing format name for the info panel, e.g. "JPEG" for `.jpg`.
+pub fn format_label(path: &Path) -> String {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    match extension.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "JPEG".to_string(),
+        "" => "—".to_string(),
+        other => other.to_uppercase(),
+    }
+}

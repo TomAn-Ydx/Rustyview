@@ -5,39 +5,46 @@ use std::path::Path;
 use exif::{Reader, Tag, Value};
 
 pub struct ImageInfo {
-    /// Ordered `(label, value)` rows for the info panel.
-    pub fields: Vec<(String, String)>,
+    /// Human-readable file size, e.g. "2.4 MB".
+    pub file_size: Option<String>,
+    /// Local-time creation stamp, "30.12.2026 14:21".
+    pub created: Option<String>,
+    /// Local-time modification stamp.
+    pub modified: Option<String>,
+    /// Curated EXIF rows ("Camera make", "Exposure time", ...).
+    pub exif_fields: Vec<(String, String)>,
 }
 
 /// Collect everything we know about a file: basic facts first, then EXIF.
 /// Blocking; call from a background thread.
 pub fn load_info(path: &Path) -> ImageInfo {
-    let mut fields = Vec::new();
+    let mut info = ImageInfo {
+        file_size: None,
+        created: None,
+        modified: None,
+        exif_fields: Vec::new(),
+    };
 
-    fields.push((
-        "File".into(),
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default(),
-    ));
     if let Ok(metadata) = std::fs::metadata(path) {
-        fields.push(("Size".into(), human_bytes(metadata.len())));
-    }
-    if let Some(format) = path.extension().and_then(|ext| ext.to_str()) {
-        fields.push(("Format".into(), format.to_uppercase()));
-    }
-    if let Ok((width, height)) = image::image_dimensions(path) {
-        fields.push(("Dimensions".into(), format!("{width} × {height} px")));
+        info.file_size = Some(human_bytes(metadata.len()));
+        info.modified = metadata.modified().ok().map(format_local);
+        info.created = metadata.created().ok().map(format_local);
     }
 
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut reader = std::io::BufReader::new(&mut file);
         if let Ok(exif) = Reader::new().read_from_container(&mut reader) {
-            add_exif_fields(&exif, &mut fields);
+            add_exif_fields(&exif, &mut info.exif_fields);
         }
     }
 
-    ImageInfo { fields }
+    info
+}
+
+/// Format a timestamp the way the mockup does: "30.12.2026 14:21".
+fn format_local(time: std::time::SystemTime) -> String {
+    let datetime: chrono::DateTime<chrono::Local> = time.into();
+    datetime.format("%d.%m.%Y %H:%M").to_string()
 }
 
 fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {

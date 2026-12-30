@@ -1,39 +1,35 @@
-//! The viewer window: thumbnail sidebar, image canvas, info panel, status bar.
+//! The viewer window: toolbar, image canvas with floating pills, card-style
+//! info panel, hamburger menu and toast — the layout from the GUI mockup.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, FocusHandle, ListAlignment,
-    ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollDelta, ScrollEvent,
-    Size, Task, Window, div, img, list, prelude::*, px, rgb, size,
+    AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ScrollDelta, ScrollEvent, SharedString, Size, Task, Window, div, img, prelude::*, px, rgb,
+    size, svg,
 };
 
 use crate::decode::{self, DecodeRequest};
 use crate::exif::{self, ImageInfo};
-use crate::library::{ImageEntry, Library};
+use crate::icons;
+use crate::library::{self, ImageEntry, Library};
+use crate::theme::Theme;
+use crate::trash::{self, TrashRecord};
 
-const SIDEBAR_WIDTH: f32 = 260.0;
-const INFO_PANEL_WIDTH: f32 = 320.0;
-const STATUS_BAR_HEIGHT: f32 = 28.0;
-const ROW_HEIGHT: f32 = 56.0;
-const THUMBNAIL_SIZE: f32 = 40.0;
-/// Decode thumbnails at 2x the displayed size for HiDPI screens.
-const THUMBNAIL_DECODE_SIZE: u32 = 128;
+const TOOLBAR_HEIGHT: f32 = 44.0;
+const INFO_PANEL_WIDTH: f32 = 300.0;
+const PILL_BUTTON: f32 = 36.0;
+const TOOLBAR_ICON: f32 = 18.0;
+const PILL_ICON: f32 = 16.0;
+const MENU_ICON: f32 = 16.0;
+const TITLE_MAX_CHARS: usize = 48;
 const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
+const TOAST_LINGER: Duration = Duration::from_secs(5);
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 30.0;
-
-// Colors (dark theme, Gwenview-ish neutrals).
-const BACKGROUND: u32 = 0x1e1f29;
-const SURFACE: u32 = 0x262733;
-const SURFACE_HOVER: u32 = 0x2e2f3b;
-const SELECTION: u32 = 0x33507a;
-const CANVAS_BACKGROUND: u32 = 0x14151c;
-const BORDER: u32 = 0x363744;
-const TEXT: u32 = 0xdfe1ea;
-const TEXT_MUTED: u32 = 0x8a8c9a;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Zoom {
@@ -45,27 +41,79 @@ pub enum Zoom {
     Level(f32),
 }
 
+/// Entries of the hamburger menu.
+#[derive(Clone, Copy, PartialEq)]
+pub enum MenuAction {
+    Open,
+    OpenWith,
+    RotateLeft,
+    RotateRight,
+    Flip,
+    Copy,
+    Trash,
+    Fullscreen,
+    Shortcuts,
+    About,
+}
+
+/// Entries of the zoom pill's dropdown.
+#[derive(Clone, Copy, PartialEq)]
+enum ZoomMenuItem {
+    In,
+    Out,
+    Actual,
+    Fit,
+}
+
+/// Modal overlays opened from the hamburger menu.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Overlay {
+    Shortcuts,
+    About,
+}
+
 struct DragState {
     mouse_start: gpui::Point<gpui::Pixels>,
     pan_start: gpui::Point<gpui::Pixels>,
+}
+
+/// A transient message at the bottom of the window, optionally with Undo.
+struct Toast {
+    message: SharedString,
+    undo: Option<Undo>,
+}
+
+#[derive(Clone)]
+enum Undo {
+    RestoreTrash(TrashRecord),
 }
 
 pub struct Viewer {
     library: Option<Library>,
     index: usize,
     rotation: u16,
+    flip: bool,
     zoom: Zoom,
     pan: gpui::Point<gpui::Pixels>,
     drag: Option<DragState>,
     /// Canvas area in logical pixels, updated every render.
     canvas_size: Size<gpui::Pixels>,
     scale_factor: f32,
-    list_state: ListState,
     show_info: bool,
     info: Option<Arc<ImageInfo>>,
     info_task: Option<Task<()>>,
     slideshow_task: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// Needed to drive window-level things (fullscreen) from app actions.
+    window_handle: Option<AnyWindowHandle>,
+
+    dark: bool,
+    menu_open: bool,
+    zoom_menu_open: bool,
+    overlay: Option<Overlay>,
+    toast: Option<Toast>,
+    /// Bumped on every toast so the auto-dismiss task can detect staleness.
+    toast_seq: u64,
 }
 
 impl Viewer {
@@ -74,17 +122,24 @@ impl Viewer {
             library: None,
             index: 0,
             rotation: 0,
+            flip: false,
             zoom: Zoom::Fit,
             pan: gpui::Point::default(),
             drag: None,
             canvas_size: size(px(0.0), px(0.0)),
             scale_factor: 1.0,
-            list_state: ListState::new(0, ListAlignment::Top, px(ROW_HEIGHT)),
             show_info: false,
             info: None,
             info_task: None,
             slideshow_task: None,
             focus_handle: cx.focus_handle(),
+            window_handle: None,
+            dark: true,
+            menu_open: false,
+            zoom_menu_open: false,
+            overlay: None,
+            toast: None,
+            toast_seq: 0,
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -132,10 +187,9 @@ impl Viewer {
             .and_then(|path| library.index_of(path))
             .unwrap_or(0);
         self.rotation = 0;
+        self.flip = false;
         self.zoom = Zoom::Fit;
         self.pan = gpui::Point::default();
-        self.list_state
-            .reset_with_uniform_height(library.entries.len(), px(ROW_HEIGHT));
         self.library = Some(library);
         self.load_info(cx);
         cx.notify();
@@ -167,9 +221,19 @@ impl Viewer {
         self.rotation
     }
 
+    /// Whether the image is mirrored horizontally (test/debug helper).
+    pub fn is_flipped(&self) -> bool {
+        self.flip
+    }
+
     /// The folder currently browsed (test/debug helper).
     pub fn library_folder(&self) -> Option<&std::path::Path> {
         self.library.as_ref().map(|library| library.folder.as_path())
+    }
+
+    /// Whether the dark theme is active (test/debug helper).
+    pub fn dark_theme(&self) -> bool {
+        self.dark
     }
 
     pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -178,9 +242,9 @@ impl Viewer {
         }
         self.index = index;
         self.rotation = 0;
+        self.flip = false;
         self.zoom = Zoom::Fit;
         self.pan = gpui::Point::default();
-        self.list_state.scroll_to_reveal_item(index);
         self.load_info(cx);
         cx.notify();
     }
@@ -242,8 +306,19 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Toggle horizontal mirroring of the displayed image.
+    pub fn toggle_flip(&mut self, cx: &mut Context<Self>) {
+        self.flip = !self.flip;
+        cx.notify();
+    }
+
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
         self.show_info = !self.show_info;
+        cx.notify();
+    }
+
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.dark = !self.dark;
         cx.notify();
     }
 
@@ -266,6 +341,41 @@ impl Viewer {
                 }
             }
         }));
+    }
+
+    fn set_overlay(&mut self, overlay: Option<Overlay>, cx: &mut Context<Self>) {
+        self.overlay = overlay;
+        cx.notify();
+    }
+
+    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = !self.menu_open;
+        self.zoom_menu_open = false;
+        cx.notify();
+    }
+
+    fn toggle_zoom_menu(&mut self, cx: &mut Context<Self>) {
+        self.zoom_menu_open = !self.zoom_menu_open;
+        self.menu_open = false;
+        cx.notify();
+    }
+
+    fn close_popovers(&mut self, cx: &mut Context<Self>) {
+        if self.menu_open || self.zoom_menu_open {
+            self.menu_open = false;
+            self.zoom_menu_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Window-level action (F11): fullscreen on our own window.
+    pub fn toggle_fullscreen(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.window_handle else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, _| {
+            window.toggle_fullscreen();
+        });
     }
 
     /// Current zoom level in "logical pixels per image pixel".
@@ -300,6 +410,136 @@ impl Viewer {
             .max(MIN_ZOOM)
     }
 
+    // --- file operations -----------------------------------------------------
+
+    /// Native "open folder" dialog, then browse the picked folder.
+    pub fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
+                return;
+            };
+            let path = folder.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| this.open_folder(path, cx));
+        })
+        .detach();
+    }
+
+    /// Copy the current image (with rotation/flip applied) as PNG.
+    pub fn copy_image(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let request = DecodeRequest {
+            path: entry.path,
+            rotation: self.rotation,
+            flip_horizontal: self.flip,
+            max_dimension: None,
+        };
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let image = decode::decode_flat(&request)?;
+                    decode::to_png_bytes(&image)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(bytes) => {
+                    cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(
+                        ImageFormat::Png,
+                        bytes,
+                    )));
+                    this.show_toast("Copied to clipboard".into(), None, cx);
+                }
+                Err(err) => {
+                    log::error!("copy failed: {err}");
+                    this.show_toast("Copy failed".into(), None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Move the current image to the trash and advance to the next one.
+    pub fn move_to_trash(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let record = match trash::move_to_trash(&entry.path) {
+            Ok(record) => record,
+            Err(err) => {
+                log::error!("trash failed: {err}");
+                self.show_toast(format!("Could not move to trash: {err}").into(), None, cx);
+                return;
+            }
+        };
+
+        if let Some(library) = &mut self.library {
+            if self.index < library.entries.len() {
+                library.entries.remove(self.index);
+            }
+            self.index = self.index.min(library.entries.len().saturating_sub(1));
+        }
+        self.rotation = 0;
+        self.flip = false;
+        self.zoom = Zoom::Fit;
+        self.pan = gpui::Point::default();
+        self.load_info(cx);
+        self.show_toast("Moved to Trash".into(), Some(Undo::RestoreTrash(record)), cx);
+        cx.notify();
+    }
+
+    /// Undo action from the toast: put a trashed file back in place.
+    fn undo_trash(&mut self, record: TrashRecord, cx: &mut Context<Self>) {
+        match trash::restore(&record) {
+            Ok(()) => {
+                if let Some(folder) = self.library_folder().map(PathBuf::from) {
+                    self.open_folder_in(folder, Some(record.original), cx);
+                }
+                self.show_toast("Restored".into(), None, cx);
+            }
+            Err(err) => {
+                log::error!("restore failed: {err}");
+                self.show_toast(format!("Could not restore: {err}").into(), None, cx);
+            }
+        }
+    }
+
+    /// Dispatch a hamburger-menu entry.
+    fn menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
+        match action {
+            MenuAction::Open => self.open_folder_dialog(cx),
+            MenuAction::OpenWith => {
+                self.show_toast("Open With… is not implemented yet".into(), None, cx);
+            }
+            MenuAction::RotateLeft => self.rotate_counter_clockwise(cx),
+            MenuAction::RotateRight => self.rotate_clockwise(cx),
+            MenuAction::Flip => self.toggle_flip(cx),
+            MenuAction::Copy => self.copy_image(cx),
+            MenuAction::Trash => self.move_to_trash(cx),
+            MenuAction::Shortcuts => self.set_overlay(Some(Overlay::Shortcuts), cx),
+            MenuAction::About => self.set_overlay(Some(Overlay::About), cx),
+            MenuAction::Fullscreen => {}
+        }
+        cx.notify();
+    }
+
+    fn show_toast(&mut self, message: SharedString, undo: Option<Undo>, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast = Some(Toast { message, undo });
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            cx.background_executor().timer(TOAST_LINGER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast_seq == seq {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     // --- async work ----------------------------------------------------------
 
     fn load_info(&mut self, cx: &mut Context<Self>) {
@@ -322,61 +562,177 @@ impl Viewer {
 
     // --- rendering -----------------------------------------------------------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let folder_label = self
-            .library
-            .as_ref()
-            .map(|library| {
-                library
-                    .folder
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| library.folder.to_string_lossy().to_string())
-            })
-            .unwrap_or_else(|| "No folder".to_string());
-        let count_label = self
-            .library
-            .as_ref()
-            .map_or_else(String::new, |library| {
-                format!("{} images", library.entries.len())
-            });
+    fn render_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scale_factor = window.scale_factor();
+        self.window_handle = Some(window.window_handle());
+        let theme = Theme::current(self.dark);
+        let root = cx.entity();
+
+        let info_width = if self.show_info { INFO_PANEL_WIDTH } else { 0.0 };
+        let window_size = window.bounds().size;
+        self.canvas_size = size(
+            px((window_size.width.as_f32() - info_width).max(50.0)),
+            px((window_size.height.as_f32() - TOOLBAR_HEIGHT).max(50.0)),
+        );
 
         div()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
+            .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .bg(rgb(SURFACE))
-            .border_r_1()
-            .border_color(rgb(BORDER))
+            .bg(rgb(theme.window_bg))
+            .text_color(rgb(theme.text))
+            .child(self.render_toolbar(&root, theme))
             .child(
                 div()
+                    .flex_1()
+                    .relative()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(div().text_sm().truncate().child(folder_label))
-                    .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(count_label)),
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(self.render_canvas(window, cx, &root, theme))
+                    .child(if self.show_info {
+                        self.render_info_panel(theme).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .when(self.menu_open || self.zoom_menu_open, |this| {
+                        // Click-away scrim behind the open popover.
+                        let root = root.clone();
+                        this.child(
+                            div()
+                                .id("rustyview-scrim")
+                                .absolute()
+                                .inset_0()
+                                .on_click(move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| viewer.close_popovers(cx));
+                                }),
+                        )
+                    })
+                    .when(self.menu_open, |this| {
+                        let root = root.clone();
+                        this.child(self.render_menu(&root, theme))
+                    }),
+            )
+            .when_some(self.toast.as_ref(), |this, toast| {
+                let root = root.clone();
+                this.child(self.render_toast(&root, toast, theme))
+            })
+            .when_some(self.overlay, |this, overlay| {
+                let root = root.clone();
+                this.child(self.render_overlay(overlay, &root, theme))
+            })
+    }
+
+    fn render_toolbar(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        let name = self
+            .current()
+            .map(|entry| truncate_middle(&entry.file_name, TITLE_MAX_CHARS))
+            .unwrap_or_else(|| "Rustyview".to_string());
+
+        div()
+            .h(px(TOOLBAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px_2()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon_button(
+                        "open-folder",
+                        root,
+                        theme,
+                        "folder-open",
+                        TOOLBAR_ICON,
+                        false,
+                        |root, _window, cx| root.update(cx, |viewer, cx| viewer.open_folder_dialog(cx)),
+                    ))
+                    .child(icon_button(
+                        "fullscreen",
+                        root,
+                        theme,
+                        "scan",
+                        TOOLBAR_ICON,
+                        false,
+                        |_root, window, _cx| window.toggle_fullscreen(),
+                    ))
+                    .child(icon_button(
+                        "theme",
+                        root,
+                        theme,
+                        if self.dark { "moon" } else { "sun" },
+                        TOOLBAR_ICON,
+                        false,
+                        |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_theme(cx)),
+                    )),
             )
             .child(
-                list(self.list_state.clone(), move |index, window, cx| {
-                    render_row(index, window, cx, this.clone())
-                })
-                .flex_1(),
+                div()
+                    .max_w(px(460.0))
+                    .overflow_hidden()
+                    .text_center()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .child(icon_button(
+                        "crop",
+                        root,
+                        theme,
+                        "crop",
+                        TOOLBAR_ICON,
+                        false,
+                        |root, _window, cx| {
+                            root.update(cx, |viewer, cx| {
+                                viewer.show_toast("Editing is not implemented yet".into(), None, cx);
+                            });
+                        },
+                    ))
+                    .child(icon_button(
+                        "info",
+                        root,
+                        theme,
+                        "info",
+                        TOOLBAR_ICON,
+                        self.show_info,
+                        |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_info(cx)),
+                    ))
+                    .child(icon_button(
+                        "menu",
+                        root,
+                        theme,
+                        "menu",
+                        TOOLBAR_ICON,
+                        self.menu_open,
+                        |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_menu(cx)),
+                    )),
             )
     }
 
-    fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_canvas(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: &Entity<Viewer>,
+        theme: &Theme,
+    ) -> impl IntoElement {
         div()
             .id("rustyview-canvas")
             .flex_1()
             .relative()
             .overflow_hidden()
-            .bg(rgb(CANVAS_BACKGROUND))
+            .bg(rgb(theme.canvas_bg))
             .track_focus(&self.focus_handle)
             .on_scroll(cx.listener(
                 |this: &mut Viewer, event: &ScrollEvent, _window, cx| {
@@ -412,17 +768,352 @@ impl Viewer {
                     this.drag = None;
                 }),
             )
-            .child(self.render_image_content(window, cx))
+            .child(self.render_image_content(window, cx, theme))
+            .child(self.render_nav_pill(root, theme))
+            .child(self.render_zoom_pill(root, theme))
     }
 
-    fn render_image_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_nav_pill(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        div()
+            .absolute()
+            .left(px(16.0))
+            .bottom(px(16.0))
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .bg(rgb(theme.card_bg))
+            .border_1()
+            .border_color(rgb(theme.card_border))
+            .shadow_md()
+            .child(icon_button(
+                "prev",
+                root,
+                theme,
+                "chevron-left",
+                PILL_ICON,
+                false,
+                |root, _window, cx| {
+                    root.update(cx, |viewer, cx| viewer.go_previous(cx));
+                },
+            ))
+            .child(icon_button(
+                "next",
+                root,
+                theme,
+                "chevron-right",
+                PILL_ICON,
+                false,
+                |root, _window, cx| {
+                    root.update(cx, |viewer, cx| viewer.go_next(cx));
+                },
+            ))
+    }
+
+    fn render_zoom_pill(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        div()
+            .absolute()
+            .right(px(16.0))
+            .bottom(px(16.0))
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .bg(rgb(theme.card_bg))
+            .border_1()
+            .border_color(rgb(theme.card_border))
+            .shadow_md()
+            .child(icon_button(
+                "zoom-in",
+                root,
+                theme,
+                "zoom-in",
+                PILL_ICON,
+                false,
+                |root, _window, cx| root.update(cx, |viewer, cx| viewer.zoom_in(cx)),
+            ))
+            .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
+            .child(icon_button(
+                "zoom-menu",
+                root,
+                theme,
+                "chevron-down",
+                PILL_ICON,
+                self.zoom_menu_open,
+                |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_menu(cx)),
+            ))
+            .when(self.zoom_menu_open, |this| {
+                let root = root.clone();
+                this.child(
+                    div()
+                        .absolute()
+                        .right(px(0.0))
+                        .bottom(px(PILL_BUTTON + 8.0))
+                        .w(px(170.0))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .p_1()
+                        .rounded_lg()
+                        .bg(rgb(theme.menu_bg))
+                        .border_1()
+                        .border_color(rgb(theme.card_border))
+                        .shadow_lg()
+                        .child(zoom_item(&root, theme, "zoom-in", "Zoom In", Some("+"), ZoomMenuItem::In))
+                        .child(zoom_item(
+                            &root,
+                            theme,
+                            "zoom-out",
+                            "Zoom Out",
+                            Some("-"),
+                            ZoomMenuItem::Out,
+                        ))
+                        .child(zoom_item(
+                            &root,
+                            theme,
+                            "scan",
+                            "Actual Size",
+                            Some("0"),
+                            ZoomMenuItem::Actual,
+                        ))
+                        .child(zoom_item(
+                            &root,
+                            theme,
+                            "maximize",
+                            "Fit to Window",
+                            Some("f"),
+                            ZoomMenuItem::Fit,
+                        )),
+                )
+            })
+    }
+
+    fn render_menu(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        div()
+            .absolute()
+            .top(px(4.0))
+            .right(px(8.0))
+            .w(px(250.0))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .rounded_xl()
+            .bg(rgb(theme.menu_bg))
+            .border_1()
+            .border_color(rgb(theme.card_border))
+            .shadow_lg()
+            .child(menu_item(
+                root,
+                theme,
+                "folder-open",
+                "Open…",
+                Some("Ctrl+O"),
+                MenuAction::Open,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "external-link",
+                "Open With…",
+                None,
+                MenuAction::OpenWith,
+            ))
+            .child(menu_divider(theme))
+            .child(menu_item(
+                root,
+                theme,
+                "rotate-ccw",
+                "Rotate Left",
+                Some("Shift+R"),
+                MenuAction::RotateLeft,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "rotate-cw",
+                "Rotate Right",
+                Some("R"),
+                MenuAction::RotateRight,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "flip-horizontal",
+                "Flip Horizontally",
+                None,
+                MenuAction::Flip,
+            ))
+            .child(menu_divider(theme))
+            .child(menu_item(
+                root,
+                theme,
+                "copy",
+                "Copy",
+                Some("Ctrl+C"),
+                MenuAction::Copy,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "trash",
+                "Move to Trash",
+                Some("Del"),
+                MenuAction::Trash,
+            ))
+            .child(menu_divider(theme))
+            .child(menu_item(
+                root,
+                theme,
+                "maximize",
+                "Fullscreen",
+                Some("F11"),
+                MenuAction::Fullscreen,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "keyboard",
+                "Keyboard Shortcuts",
+                None,
+                MenuAction::Shortcuts,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "info",
+                "About Rustyview",
+                None,
+                MenuAction::About,
+            ))
+    }
+
+    fn render_toast(
+        &self,
+        root: &Entity<Viewer>,
+        toast: &Toast,
+        theme: &Theme,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .bottom(px(16.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(theme.card_bg))
+                    .border_1()
+                    .border_color(rgb(theme.card_border))
+                    .shadow_lg()
+                    .child(div().text_sm().child(toast.message.clone()))
+                    .when_some(toast.undo.clone(), move |this, undo| {
+                        let root = root.clone();
+                        this.child(
+                            div()
+                                .id("rustyview-undo")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(rgb(theme.menu_hover))
+                                .cursor_pointer()
+                                .text_sm()
+                                .child("Undo")
+                                .on_click(move |_: &ClickEvent, _window, cx| {
+                                    root.update(cx, |viewer, cx| match undo.clone() {
+                                        Undo::RestoreTrash(record) => viewer.undo_trash(record, cx),
+                                    });
+                                }),
+                        )
+                    }),
+            )
+    }
+
+    fn render_overlay(
+        &self,
+        overlay: Overlay,
+        root: &Entity<Viewer>,
+        theme: &Theme,
+    ) -> impl IntoElement {
+        let title = match overlay {
+            Overlay::Shortcuts => "Keyboard Shortcuts",
+            Overlay::About => "About Rustyview",
+        };
+        let root = root.clone();
+        let scrim_root = root.clone();
+        div()
+            .id("rustyview-scrim-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(theme.scrim))
+            .opacity(theme.scrim_opacity())
+            .on_click(move |_: &ClickEvent, _window, cx| {
+                scrim_root.update(cx, |viewer, cx| viewer.set_overlay(None, cx));
+            })
+            .child(
+                div()
+                    .id("rustyview-overlay-card")
+                    .w(px(430.0))
+                    .max_h(px(520.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(theme.card_bg))
+                    .border_1()
+                    .border_color(rgb(theme.card_border))
+                    .shadow_lg()
+                    .on_click(move |_event: &ClickEvent, _window, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+                            .child(icon_button(
+                                "overlay-close",
+                                &root,
+                                theme,
+                                "x",
+                                PILL_ICON,
+                                false,
+                                |root, _window, cx| root.update(cx, |viewer, cx| viewer.set_overlay(None, cx)),
+                            )),
+                    )
+                    .when(overlay == Overlay::Shortcuts, |this| {
+                        this.child(render_shortcut_table(theme))
+                    })
+                    .when(overlay == Overlay::About, |this| {
+                        this.child(render_about(theme))
+                    }),
+            )
+    }
+
+    fn render_image_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> AnyElement {
         let Some(entry) = self.current().cloned() else {
-            return self.render_empty_state().into_any_element();
+            return self.render_empty_state(theme).into_any_element();
         };
 
         let request = DecodeRequest {
             path: entry.path,
             rotation: self.rotation,
+            flip_horizontal: self.flip,
             max_dimension: None,
         };
 
@@ -482,7 +1173,7 @@ impl Viewer {
                     .rounded_full()
                     .with_animation(
                         "rustyview-loading",
-                        Animation::new(Duration::from_secs(2))
+                        gpui::Animation::new(Duration::from_secs(2))
                             .repeat()
                             .with_easing(gpui::pulsating_between(0.1, 0.5)),
                         |this, delta| this.bg(gpui::white().opacity(delta)),
@@ -490,7 +1181,7 @@ impl Viewer {
             )
     }
 
-    fn render_empty_state(&self) -> impl IntoElement {
+    fn render_empty_state(&self, theme: &Theme) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -498,7 +1189,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_color(rgb(TEXT_MUTED))
+            .text_color(rgb(theme.text_muted))
             .child(div().text_lg().child("No image selected"))
             .child(
                 div()
@@ -507,242 +1198,323 @@ impl Viewer {
             )
     }
 
-    fn render_status_bar(&self) -> impl IntoElement {
+    fn render_info_panel(&self, theme: &Theme) -> impl IntoElement {
+        let folder = self.library.as_ref().map(|library| {
+            library
+                .folder
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| library.folder.to_string_lossy().to_string())
+        });
         let entry = self.current();
-        let total = self
-            .library
-            .as_ref()
-            .map_or(0, |library| library.entries.len());
-        let zoom_label = match self.zoom {
-            Zoom::Fit => "Fit".to_string(),
-            Zoom::Actual => "100%".to_string(),
-            Zoom::Level(level) => format!("{:.0}%", level * 100.0),
-        };
         let dimensions = entry
             .and_then(|entry| entry.dimensions)
             .map(|(width, height)| format!("{width} × {height}"))
-            .unwrap_or_default();
-        let rotation = if self.rotation != 0 {
-            format!("{}°", self.rotation)
-        } else {
-            String::new()
-        };
-
-        div()
-            .h(px(STATUS_BAR_HEIGHT))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .text_sm()
-            .text_color(rgb(TEXT_MUTED))
-            .bg(rgb(SURFACE))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .text_color(rgb(TEXT))
-                    .child(
-                        entry
-                            .map(|entry| entry.file_name.to_string())
-                            .unwrap_or_default(),
-                    ),
-            )
-            .child(if total > 0 {
-                format!("{} / {}", self.index + 1, total)
-            } else {
-                String::new()
-            })
-            .child(dimensions)
-            .child(zoom_label)
-            .child(rotation)
-    }
-
-    fn render_info_panel(&self) -> impl IntoElement {
-        let rows = self
+            .unwrap_or_else(|| "—".to_string());
+        let format = entry
+            .map(|entry| library::format_label(&entry.path))
+            .unwrap_or_else(|| "—".to_string());
+        let file_size = self
             .info
             .as_ref()
-            .map(|info| info.fields.clone())
+            .and_then(|info| info.file_size.clone())
+            .unwrap_or_else(|| "—".to_string());
+        let created = self
+            .info
+            .as_ref()
+            .and_then(|info| info.created.clone())
+            .unwrap_or_else(|| "—".to_string());
+        let modified = self
+            .info
+            .as_ref()
+            .and_then(|info| info.modified.clone())
+            .unwrap_or_else(|| "—".to_string());
+        let exif_fields = self
+            .info
+            .as_ref()
+            .map(|info| info.exif_fields.clone())
             .unwrap_or_default();
-        let rows_empty = rows.is_empty();
 
         div()
+            .id("rustyview-info-panel")
             .w(px(INFO_PANEL_WIDTH))
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(SURFACE))
+            .gap_3()
+            .p_3()
+            .overflow_y_scroll()
+            .bg(rgb(theme.window_bg))
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(theme.divider))
+            .when_some(folder, |this, folder| {
+                this.child(
+                    info_card(theme)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(info_row(theme, "Folder", folder))
+                        .child(icon_svg("folder", theme.text_muted, MENU_ICON)),
+                )
+            })
             .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_sm()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child("Details"),
-            )
-            .child(
-                div()
-                    .id("rustyview-info")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_3()
+                info_card(theme)
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .children(rows.into_iter().map(|(label, value)| {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(label),
-                            )
-                            .child(div().text_sm().child(value))
-                    }))
-                    .when(rows_empty, |this| {
-                        this.child(
+                    .child(info_row(theme, "Image Size", dimensions))
+                    .child(info_divider(theme))
+                    .child(info_row(theme, "Image Format", format))
+                    .child(info_divider(theme))
+                    .child(info_row(theme, "File Size", file_size)),
+            )
+            .child(
+                info_card(theme)
+                    .flex()
+                    .flex_col()
+                    .child(info_row(theme, "File Created", created))
+                    .child(info_divider(theme))
+                    .child(info_row(theme, "File Modified", modified)),
+            )
+            .when(!exif_fields.is_empty(), |this| {
+                this.child(
+                    info_card(theme)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("No metadata available"),
+                                .text_color(rgb(theme.text_muted))
+                                .child("Details"),
                         )
-                    }),
-            )
+                        .children(exif_fields.into_iter().map(|(label, value)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(label),
+                                )
+                                .child(div().text_sm().child(value))
+                        })),
+                )
+            })
+            .when(self.library.is_none(), |this| {
+                this.child(info_card(theme).child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme.text_muted))
+                        .child("Open a folder with Ctrl+O to browse images."),
+                ))
+            })
     }
 }
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.scale_factor = window.scale_factor();
-        let window_size = window.bounds().size;
-
-        let show_sidebar = self.library.is_some();
-        let sidebar_width = if show_sidebar { SIDEBAR_WIDTH } else { 0.0 };
-        let info_width = if self.show_info { INFO_PANEL_WIDTH } else { 0.0 };
-        self.canvas_size = size(
-            px((window_size.width.as_f32() - sidebar_width - info_width).max(50.0)),
-            px((window_size.height.as_f32() - STATUS_BAR_HEIGHT).max(50.0)),
-        );
-
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
-            .child(self.render_sidebar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(self.render_canvas(window, cx))
-                    .child(self.render_status_bar()),
-            )
-            .child(if self.show_info {
-                self.render_info_panel().into_any_element()
-            } else {
-                div().into_any_element()
-            })
+        self.render_view(window, cx)
     }
 }
 
-/// Render one sidebar row. Runs inside the virtualized list, so it must not
-/// borrow the `Viewer`; it reads everything through the entity instead.
-fn render_row(
-    index: usize,
-    window: &mut Window,
-    cx: &mut gpui::App,
-    this: Entity<Viewer>,
-) -> AnyElement {
-    let (selected, entry) = {
-        let viewer = this.read(cx);
-        let Some(entry) = viewer
-            .library
-            .as_ref()
-            .and_then(|library| library.entries.get(index))
-            .cloned()
-        else {
-            return div().into_any_element();
-        };
-        (viewer.index == index, entry)
-    };
+// --- small building blocks ---------------------------------------------------
 
-    let request = DecodeRequest {
-        path: entry.path,
-        rotation: 0,
-        max_dimension: Some(THUMBNAIL_DECODE_SIZE),
-    };
-
-    let thumbnail: AnyElement = match window.use_asset::<decode::ImageAsset>(&request, cx) {
-        Some(Ok(render_image)) => img(render_image)
-            .object_fit(ObjectFit::Fill)
-            .w(px(THUMBNAIL_SIZE))
-            .h(px(THUMBNAIL_SIZE))
-            .rounded_sm()
-            .flex_none()
-            .into_any_element(),
-        Some(Err(_)) => div()
-            .w(px(THUMBNAIL_SIZE))
-            .h(px(THUMBNAIL_SIZE))
-            .flex_none()
-            .rounded_sm()
-            .bg(rgb(CANVAS_BACKGROUND))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(rgb(TEXT_MUTED))
-            .child("?")
-            .into_any_element(),
-        None => div()
-            .w(px(THUMBNAIL_SIZE))
-            .h(px(THUMBNAIL_SIZE))
-            .flex_none()
-            .rounded_sm()
-            .bg(rgb(SURFACE_HOVER))
-            .into_any_element(),
-    };
-
-    let name = entry.file_name.to_string();
+/// Square icon button with hover/active background, used in toolbar and pills.
+fn icon_button(
+    id: &'static str,
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    icon: &str,
+    icon_size: f32,
+    active: bool,
+    on_click: impl Fn(&Entity<Viewer>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let root = root.clone();
     div()
-        .id(("rustyview-row", index))
-        .h(px(ROW_HEIGHT))
-        .w_full()
+        .id(id)
+        .w(px(32.0))
+        .h(px(32.0))
         .flex()
-        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .when(active, |style| style.bg(rgb(theme.active)))
+        .hover(move |style| {
+            style.bg(rgb(if active { theme.active } else { theme.hover }))
+        })
+        .child(icon_svg(icon, theme.text, icon_size))
+        .on_click(move |_: &ClickEvent, window, cx| on_click(&root, window, cx))
+}
+
+/// One inline SVG icon, tinted and sized. gpui paints SVGs using the
+/// element's text color and lays it out at its styled size.
+fn icon_svg(name: &str, color: u32, size: f32) -> impl IntoElement {
+    let data = icons::svg(name, color, size.round() as u32);
+    svg()
+        .w(px(size))
+        .h(px(size))
+        .text_color(rgb(color))
+        .data(data.as_bytes())
+}
+
+fn menu_item(
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    action: MenuAction,
+) -> impl IntoElement {
+    let root = root.clone();
+    menu_row(theme, icon, label, shortcut, move |window, cx| match action {
+        MenuAction::Fullscreen => window.toggle_fullscreen(),
+        _ => root.update(cx, |viewer, cx| viewer.menu_action(action, cx)),
+    })
+}
+
+fn zoom_item(
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    item: ZoomMenuItem,
+) -> impl IntoElement {
+    let root = root.clone();
+    menu_row(theme, icon, label, shortcut, move |_window, cx| {
+        root.update(cx, |viewer, cx| match item {
+            ZoomMenuItem::In => viewer.zoom_in(cx),
+            ZoomMenuItem::Out => viewer.zoom_out(cx),
+            ZoomMenuItem::Actual => viewer.zoom_actual(cx),
+            ZoomMenuItem::Fit => viewer.zoom_fit(cx),
+        });
+    })
+}
+
+fn menu_row(
+    theme: &Theme,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(format!("rustyview-menu-item-{label}"))
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .flex()
         .items_center()
         .gap_2()
-        .px_2()
         .cursor_pointer()
-        .bg(if selected {
-            rgb(SELECTION)
-        } else {
-            rgb(SURFACE)
+        .hover(move |style| style.bg(rgb(theme.menu_hover)))
+        .child(icon_svg(icon, theme.text, MENU_ICON))
+        .child(div().flex_1().text_sm().child(label.to_string()))
+        .when_some(shortcut, |this, shortcut| {
+            this.child(div().text_sm().text_color(rgb(theme.text_muted)).child(shortcut.to_string()))
         })
-        .hover(move |style| {
-            if selected {
-                style
-            } else {
-                style.bg(rgb(SURFACE_HOVER))
-            }
-        })
-        .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut gpui::App| {
-            this.update(cx, |viewer, cx| viewer.select(index, cx));
-        })
-        .child(thumbnail)
-        .child(div().flex_1().overflow_hidden().truncate().child(name))
-        .into_any_element()
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+}
+
+fn menu_divider(theme: &Theme) -> impl IntoElement {
+    div().h(px(1.0)).bg(rgb(theme.divider)).mx_1().my_0p5()
+}
+
+fn info_card(theme: &Theme) -> gpui::Div {
+    div()
+        .rounded_lg()
+        .bg(rgb(theme.card_bg))
+        .border_1()
+        .border_color(rgb(theme.card_border))
+        .p_3()
+}
+
+fn info_row(theme: &Theme, label: &str, value: String) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(theme.text_muted))
+                .child(label.to_string()),
+        )
+        .child(div().text_sm().child(value))
+}
+
+fn info_divider(theme: &Theme) -> impl IntoElement {
+    div().h(px(1.0)).bg(rgb(theme.divider)).my_2()
+}
+
+fn render_shortcut_table(theme: &Theme) -> impl IntoElement {
+    const SHORTCUTS: [(&str, &str); 14] = [
+        ("→ ↓ space PageDown", "Next image"),
+        ("← ↑ PageUp", "Previous image"),
+        ("+ =", "Zoom in"),
+        ("-", "Zoom out"),
+        ("0", "Actual size"),
+        ("f", "Fit to window"),
+        ("r / Shift+R", "Rotate right / left"),
+        ("s", "Slideshow"),
+        ("i", "Info panel"),
+        ("Ctrl+C", "Copy image"),
+        ("Del", "Move to trash"),
+        ("F11", "Fullscreen"),
+        ("Ctrl+O", "Open folder"),
+        ("Ctrl+Q", "Quit"),
+    ];
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .children(SHORTCUTS.into_iter().map(|(keys, action)| {
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .gap_2()
+                .child(div().text_sm().child(keys))
+                .child(div().text_sm().text_color(rgb(theme.text_muted)).child(action))
+        }))
+}
+
+fn render_about(theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Rustyview 0.1.0"))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(theme.text_muted))
+                .child("A pure-Rust image viewer inspired by KDE's Gwenview."),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(theme.text_muted))
+                .child("Built with gpui, image and kamadak-exif — no C++ involved."),
+        )
+}
+
+/// Middle ellipsis, like the mockup's "Mountain lake, earl…orning.jpg".
+fn truncate_middle(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars {
+        return name.to_string();
+    }
+    let keep = max_chars - 1; // room for the ellipsis
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let prefix: String = name.chars().take(head).collect();
+    let suffix: String = name.chars().skip(count - tail).collect();
+    format!("{prefix}…{suffix}")
 }

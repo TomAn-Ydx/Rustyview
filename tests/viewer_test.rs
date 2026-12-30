@@ -70,7 +70,7 @@ fn exif_fields_are_extracted() {
         .join("tests/fixtures/exif_sample.jpg");
     let info = rustyview::exif::load_info(&fixture);
     let field = |label: &str| {
-        info.fields
+        info.exif_fields
             .iter()
             .find(|(name, _)| name == label)
             .map(|(_, value)| value.clone())
@@ -82,7 +82,30 @@ fn exif_fields_are_extracted() {
     assert_eq!(field("Aperture").as_deref(), Some("ƒ/2.8"));
     assert_eq!(field("ISO").as_deref(), Some("100"));
     assert_eq!(field("Focal length").as_deref(), Some("5 mm"));
-    assert!(info.fields.iter().any(|(label, _)| label == "Dimensions"));
+    assert!(info.file_size.is_some());
+    assert!(info.modified.is_some());
+}
+
+#[test]
+fn trash_move_and_restore_round_trip() {
+    let dir = std::env::temp_dir().join(format!("rustyview-trash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Keep the test away from the user's real trash.
+    std::env::set_var("RUSTYVIEW_TRASH_DIR", &dir);
+
+    let file = dir.join("doomed.png");
+    std::fs::write(&file, b"pixels").unwrap();
+
+    let record = rustyview::trash::move_to_trash(&file).unwrap();
+    assert!(!file.exists(), "file should be gone from its original place");
+    assert!(record.trashed.exists(), "file should live in the trash");
+    assert!(record.info_file.exists(), "trashinfo sidecar should exist");
+
+    rustyview::trash::restore(&record).unwrap();
+    assert!(file.exists(), "restore should put the file back");
+    assert_eq!(std::fs::read(&file).unwrap(), b"pixels");
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[gpui::test]
@@ -139,6 +162,12 @@ fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes(window.into(), "shift-r");
     assert_eq!(cx.read_entity(&viewer, |viewer, _| viewer.rotation()), 0);
+
+    // Flip is menu-only, so drive it through the entity directly.
+    cx.update_entity(&viewer, |viewer, cx| viewer.toggle_flip(cx));
+    assert!(cx.read_entity(&viewer, |viewer, _| viewer.is_flipped()));
+    cx.update_entity(&viewer, |viewer, cx| viewer.toggle_flip(cx));
+    assert!(!cx.read_entity(&viewer, |viewer, _| viewer.is_flipped()));
 
     // Selecting through the sidebar list.
     cx.simulate_keystrokes(window.into(), "pagedown");

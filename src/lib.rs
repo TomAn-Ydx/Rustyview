@@ -6,7 +6,10 @@
 
 pub mod decode;
 pub mod exif;
+pub mod icons;
 pub mod library;
+pub mod theme;
+pub mod trash;
 pub mod viewer;
 
 use std::cell::RefCell;
@@ -14,8 +17,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Entity, KeyBinding, Menu, MenuItem, QuitMode, SharedString, TitlebarOptions,
-    WindowBounds, WindowOptions, actions, px, size,
+    App, Bounds, Entity, KeyBinding, QuitMode, SharedString, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, px, size,
 };
 use gpui::prelude::*;
 use gpui_platform::application;
@@ -34,6 +37,10 @@ actions!(
         ZoomFit,
         RotateClockwise,
         RotateCounterClockwise,
+        FlipHorizontal,
+        CopyImage,
+        MoveToTrash,
+        Fullscreen,
         ToggleSlideshow,
         ToggleInfo,
     ]
@@ -63,29 +70,13 @@ impl RustyviewApp {
         *self.root_view.borrow_mut() = Some(viewer);
     }
 
-    /// Register action handlers, key bindings and menus on `cx`.
+    /// Register action handlers and key bindings on `cx`.
     pub fn register(&self, cx: &mut App) {
         cx.on_action(|_: &Quit, cx: &mut App| {
             cx.quit();
         });
 
-        {
-            let root_view = Rc::clone(&self.root_view);
-            cx.on_action(move |_: &OpenFolder, cx: &mut App| {
-                let root_view = Rc::clone(&root_view);
-                cx.spawn(async move |cx| {
-                    let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
-                        return;
-                    };
-                    let path = folder.path().to_path_buf();
-                    if let Some(viewer) = root_view.borrow().clone() {
-                        viewer.update(cx, |viewer, cx| viewer.open_folder(path, cx));
-                    }
-                })
-                .detach();
-            });
-        }
-
+        forward_action!(&self.root_view, cx, OpenFolder, open_folder_dialog);
         forward_action!(&self.root_view, cx, Next, go_next);
         forward_action!(&self.root_view, cx, Previous, go_previous);
         forward_action!(&self.root_view, cx, ZoomIn, zoom_in);
@@ -94,6 +85,10 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, ZoomFit, zoom_fit);
         forward_action!(&self.root_view, cx, RotateClockwise, rotate_clockwise);
         forward_action!(&self.root_view, cx, RotateCounterClockwise, rotate_counter_clockwise);
+        forward_action!(&self.root_view, cx, FlipHorizontal, toggle_flip);
+        forward_action!(&self.root_view, cx, CopyImage, copy_image);
+        forward_action!(&self.root_view, cx, MoveToTrash, move_to_trash);
+        forward_action!(&self.root_view, cx, Fullscreen, toggle_fullscreen);
         forward_action!(&self.root_view, cx, ToggleSlideshow, toggle_slideshow);
         forward_action!(&self.root_view, cx, ToggleInfo, toggle_info);
 
@@ -114,35 +109,16 @@ impl RustyviewApp {
             KeyBinding::new("f", ZoomFit, None),
             KeyBinding::new("r", RotateClockwise, None),
             KeyBinding::new("shift-r", RotateCounterClockwise, None),
+            // File operations.
+            KeyBinding::new("ctrl-c", CopyImage, None),
+            KeyBinding::new("delete", MoveToTrash, None),
             // View options.
             KeyBinding::new("s", ToggleSlideshow, None),
             KeyBinding::new("i", ToggleInfo, None),
+            KeyBinding::new("f11", Fullscreen, None),
             // App.
             KeyBinding::new("ctrl-o", OpenFolder, None),
             KeyBinding::new("ctrl-q", Quit, None),
-        ]);
-
-        cx.set_menus([
-            Menu::new("File").items([
-                MenuItem::action("Open Folder…", OpenFolder),
-                MenuItem::separator(),
-                MenuItem::action("Quit", Quit),
-            ]),
-            Menu::new("View").items([
-                MenuItem::action("Next Image", Next),
-                MenuItem::action("Previous Image", Previous),
-                MenuItem::separator(),
-                MenuItem::action("Zoom In", ZoomIn),
-                MenuItem::action("Zoom Out", ZoomOut),
-                MenuItem::action("Actual Size", ZoomActualSize),
-                MenuItem::action("Fit to Window", ZoomFit),
-                MenuItem::separator(),
-                MenuItem::action("Rotate Clockwise", RotateClockwise),
-                MenuItem::action("Rotate Counter-Clockwise", RotateCounterClockwise),
-                MenuItem::separator(),
-                MenuItem::action("Toggle Slideshow", ToggleSlideshow),
-                MenuItem::action("Toggle Info Panel", ToggleInfo),
-            ]),
         ]);
     }
 
