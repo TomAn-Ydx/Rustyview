@@ -7,8 +7,8 @@ use gpui::SharedString;
 /// File extensions rustyview can open. Keep in sync with the `image` crate
 /// features enabled in Cargo.toml.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm", "ppm",
-    "pgm", "hdr", "qoi",
+    "jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm",
+    "ppm", "pgm", "hdr", "qoi",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -88,7 +88,7 @@ pub fn format_label(path: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
     match extension.to_ascii_lowercase().as_str() {
-        "jpg" | "jpeg" => "JPEG".to_string(),
+        "jpg" | "jpeg" | "jfif" => "JPEG".to_string(),
         "" => "—".to_string(),
         other => other.to_uppercase(),
     }
