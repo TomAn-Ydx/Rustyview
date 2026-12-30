@@ -54,6 +54,28 @@ cargo test                          # headless key-binding / EXIF / trash tests
 Requires Linux with Wayland or X11 and fontconfig; the `gpui_platform`
 features in `Cargo.toml` control the windowing backend.
 
+### App icon
+
+The window carries the app icon on X11 (`WindowOptions.icon`, rasterized from
+`assets/icon.svg`). On Wayland the compositor has no icon channel for
+gpui 0.3, so KDE resolves it via the `rustyview` app id and a `.desktop`
+entry — install both once with:
+
+```sh
+mkdir -p ~/.local/share/applications
+sed -e "s|^Exec=rustyview %F|Exec=$PWD/target/debug/rustyview %F|" \
+    -e "s|^Icon=rustyview|Icon=$HOME/.local/share/icons/hicolor/256x256/apps/rustyview.png|" \
+    assets/rustyview.desktop > ~/.local/share/applications/rustyview.desktop
+for size in 16 22 24 32 48 64 96 128 256 512; do
+    mkdir -p ~/.local/share/icons/hicolor/${size}x${size}/apps
+    rsvg-convert -w "$size" -h "$size" assets/icon.svg \
+        -o ~/.local/share/icons/hicolor/${size}x${size}/apps/rustyview.png
+done
+```
+
+Without the `.desktop` entry, KDE shows its generic "unknown window" icon
+instead.
+
 ## Architecture
 
 | Module | Responsibility |

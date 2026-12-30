@@ -132,6 +132,10 @@ impl RustyviewApp {
                     title: Some(SharedString::from("Rustyview")),
                     ..Default::default()
                 }),
+                // X11 window icon; Wayland compositors pick the icon up via
+                // the app_id below and the installed rustyview.desktop entry.
+                app_id: Some("rustyview".to_string()),
+                icon: Some(std::sync::Arc::new(load_window_icon())),
                 focus: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -144,6 +148,18 @@ impl RustyviewApp {
         )
         .detach_and_log_err(cx);
     }
+}
+
+/// The app icon as pixels, for the `WindowOptions.icon` slot (X11).
+/// On Wayland compositors the icon is resolved from the app_id and the
+/// installed .desktop entry instead — see assets/rustyview.desktop.
+fn load_window_icon() -> image::RgbaImage {
+    image::load_from_memory_with_format(
+        include_bytes!("../assets/icon-256.png"),
+        image::ImageFormat::Png,
+    )
+    .expect("assets/icon-256.png must decode as PNG")
+    .into_rgba8()
 }
 
 /// Start the application.
