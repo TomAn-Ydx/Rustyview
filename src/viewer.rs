@@ -1778,8 +1778,6 @@ impl Viewer {
             return div().into_any_element();
         };
         let s = screen.scale;
-        let canvas_w = self.canvas_size.width.as_f32();
-        let canvas_h = self.canvas_size.height.as_f32();
         // The rectangle grabs with a hand; while it is being moved the
         // hand closes, and a resize drag keeps its resize cursor even
         // when the pointer strays back over the rectangle.
@@ -1807,13 +1805,17 @@ impl Viewer {
                     .h(px(ry))
                     .bg(dim),
             )
+            // The bands are anchored straight to the rectangle's edges
+            // (top/bottom/left/right) rather than sized from the measured
+            // canvas: a one-pixel mismatch between the measured canvas and
+            // the laid-out one used to open a seam next to the border.
             .child(
                 div()
                     .absolute()
                     .left(px(0.0))
-                    .bottom(px(0.0))
                     .right(px(0.0))
-                    .h(px((canvas_h - ry - rh).max(0.0)))
+                    .top(px(ry + rh))
+                    .bottom(px(0.0))
                     .bg(dim),
             )
             .child(
@@ -1828,9 +1830,9 @@ impl Viewer {
             .child(
                 div()
                     .absolute()
+                    .left(px(rx + rw))
                     .right(px(0.0))
                     .top(px(ry))
-                    .w(px((canvas_w - rx - rw).max(0.0)))
                     .h(px(rh))
                     .bg(dim),
             )
