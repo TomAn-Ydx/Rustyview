@@ -1245,6 +1245,9 @@ impl Viewer {
                     .when(self.menu_open, |this| {
                         let root = root.clone();
                         this.child(self.render_menu(&root, theme))
+                    })
+                    .when(self.save_menu_open, |this| {
+                        this.child(self.render_save_menu(&root, theme))
                     }),
             )
             .when_some(self.toast.as_ref(), |this, toast| {
@@ -2317,7 +2320,6 @@ impl Viewer {
         // Owned handle so the menu closures do not borrow the parameter.
         let root = root.clone();
         div()
-            .relative()
             .child(
                 div()
                     .id("save-button")
@@ -2366,48 +2368,51 @@ impl Viewer {
                             }),
                     ),
             )
-            .when(self.save_menu_open, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .right(px(0.0))
-                        .top(px(40.0))
-                        .w(px(170.0))
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .p_1()
-                        .rounded_lg()
-                        .bg(rgb(theme.menu_bg))
-                        .border_1()
-                        .border_color(rgb(theme.card_border))
-                        .shadow_lg()
-                        .child(menu_row(
-                            theme,
-                            "save",
-                            "Overwrite original",
-                            None,
-                            {
-                                let root = root.clone();
-                                move |_window, cx| {
-                                    root.update(cx, |viewer, cx| viewer.save_crop(cx));
-                                }
-                            },
-                        ))
-                        .child(menu_row(
-                            theme,
-                            "copy",
-                            "Save as…",
-                            None,
-                            {
-                                let root = root.clone();
-                                move |_window, cx| {
-                                    root.update(cx, |viewer, cx| viewer.save_crop_as(cx));
-                                }
-                            },
-                        )),
-                )
-            })
+    }
+
+    /// The Save dropdown. Painted at the content-row level (after the crop
+    /// panel and its ratio grid) so it sits on top instead of behind them.
+    fn render_save_menu(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        let root = root.clone();
+        div()
+            .absolute()
+            // Below the Save button: panel padding (12) + button (36) + gap.
+            .top(px(52.0))
+            .right(px(12.0))
+            .w(px(170.0))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .rounded_lg()
+            .bg(rgb(theme.menu_bg))
+            .border_1()
+            .border_color(rgb(theme.card_border))
+            .shadow_lg()
+            .child(menu_row(
+                theme,
+                "save",
+                "Overwrite original",
+                None,
+                {
+                    let root = root.clone();
+                    move |_window, cx| {
+                        root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                    }
+                },
+            ))
+            .child(menu_row(
+                theme,
+                "copy",
+                "Save as…",
+                None,
+                {
+                    let root = root.clone();
+                    move |_window, cx| {
+                        root.update(cx, |viewer, cx| viewer.save_crop_as(cx));
+                    }
+                },
+            ))
     }
 
     fn render_loading(&self) -> impl IntoElement {
