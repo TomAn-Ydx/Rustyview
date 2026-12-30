@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
 
-/// File extensions rustyview can open. Keep in sync with the `image` crate
-/// features enabled in Cargo.toml.
+/// File extensions rustyview can open. Everything except SVG comes from the
+/// `image` crate features enabled in Cargo.toml; SVG is rasterized by resvg.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm",
-    "ppm", "pgm", "hdr", "qoi",
+    "ppm", "pgm", "hdr", "qoi", "svg",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -18,6 +18,12 @@ pub fn is_image_path(path: &Path) -> bool {
             IMAGE_EXTENSIONS
                 .contains(&ext.to_ascii_lowercase().as_str())
         })
+}
+
+pub fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +58,9 @@ impl Library {
                 continue;
             }
             let metadata = entry.metadata()?;
+            let dimensions = image::image_dimensions(&path)
+                .ok()
+                .or_else(|| svg_dimensions(&path));
             entries.push(ImageEntry {
                 file_name: SharedString::from(
                     path.file_name()
@@ -60,7 +69,7 @@ impl Library {
                         .to_string(),
                 ),
                 file_size: metadata.len(),
-                dimensions: image::image_dimensions(&path).ok(),
+                dimensions,
                 path,
             });
         }
@@ -81,6 +90,80 @@ fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
         .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
+/// Intrinsic size of an SVG, in pixels, for the sidebar before anything is
+/// decoded. A conservative header scan — only the opening `<svg` tag matters:
+/// `width`/`height` attributes first (CSS units converted at 96 dpi), then
+/// the `viewBox` as fallback. `None` for relative (`%`) or malformed sizes.
+fn svg_dimensions(path: &Path) -> Option<(u32, u32)> {
+    const SCAN_BYTES: usize = 64 * 1024;
+    let mut data = Vec::new();
+    {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        file.by_ref()
+            .take(SCAN_BYTES as u64)
+            .read_to_end(&mut data)
+            .ok()?;
+    }
+    let head = std::str::from_utf8(&data).ok()?;
+    let start = head.to_ascii_lowercase().find("<svg")?;
+    let tag = &head[start..];
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+
+    let attr = |name: &str| {
+        let pattern = format!("{}=", name).to_ascii_lowercase();
+        let at = tag.to_ascii_lowercase().find(&pattern)? + pattern.len();
+        let rest = &tag[at..];
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value = &rest[1..];
+        let end = value.find(quote)?;
+        Some(value[..end].trim().to_string())
+    };
+
+    /// A CSS length like "12", "12px" or "2.5cm" in pixels at 96 dpi.
+    fn length_px(value: &str) -> Option<f32> {
+        let value = value.trim();
+        let split = value
+            .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+')
+            .unwrap_or(value.len());
+        let (number, unit) = value.split_at(split);
+        let value: f32 = number.parse().ok()?;
+        let px = match unit.trim() {
+            "" | "px" => value,
+            "pt" => value * 96.0 / 72.0,
+            "pc" => value * 16.0,
+            "mm" => value * 96.0 / 25.4,
+            "cm" => value * 96.0 / 2.54,
+            "in" => value * 96.0,
+            _ => return None,
+        };
+        (px.is_finite() && px > 0.0).then_some(px)
+    }
+
+    let width = attr("width").and_then(|v| length_px(&v));
+    let height = attr("height").and_then(|v| length_px(&v));
+    let (width, height) = match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        _ => {
+            // viewBox="min-x min-y width height"
+            let view_box = attr("viewBox")?;
+            let mut parts = view_box.split_whitespace();
+            let _: f32 = parts.next()?.parse().ok()?;
+            let _: f32 = parts.next()?.parse().ok()?;
+            let w: f32 = parts.next()?.parse().ok()?;
+            let h: f32 = parts.next()?.parse().ok()?;
+            (w, h)
+        }
+    };
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((width.round().max(1.0) as u32, height.round().max(1.0) as u32))
+}
+
 /// Human-facing format name for the info panel, e.g. "JPEG" for `.jpg`.
 pub fn format_label(path: &Path) -> String {
     let extension = path
@@ -91,5 +174,56 @@ pub fn format_label(path: &Path) -> String {
         "jpg" | "jpeg" | "jfif" => "JPEG".to_string(),
         "" => "—".to_string(),
         other => other.to_uppercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_svg(name: &str, body: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustyview-svgdim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"{body}> \
+                 <rect width=\"100%\" height=\"100%\" fill=\"red\"/></svg>"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn svg_dimensions_from_width_height() {
+        let path = write_svg("a.svg", " width=\"120\" height=\"60\"");
+        assert_eq!(svg_dimensions(&path), Some((120, 60)));
+    }
+
+    #[test]
+    fn svg_dimensions_convert_units() {
+        let path = write_svg("b.svg", " width=\"1in\" height=\"2cm\"");
+        // 1in = 96px, 2cm = 2 * 96/2.54 ≈ 75.59 → 76.
+        assert_eq!(svg_dimensions(&path), Some((96, 76)));
+    }
+
+    #[test]
+    fn svg_dimensions_fall_back_to_viewbox() {
+        let path = write_svg("c.svg", " viewBox=\"10 20 300 150\"");
+        assert_eq!(svg_dimensions(&path), Some((300, 150)));
+        // Relative sizes are useless without a viewport; viewBox wins.
+        let path = write_svg("d.svg", " width=\"50%\" height=\"50%\" viewBox=\"0 0 80 40\"");
+        assert_eq!(svg_dimensions(&path), Some((80, 40)));
+    }
+
+    #[test]
+    fn svg_dimensions_reject_junk() {
+        let path = write_svg("e.svg", " width=\"abc\"");
+        assert_eq!(svg_dimensions(&path), None);
+        let path = std::env::temp_dir().join("rustyview-notsvg.svg");
+        std::fs::write(&path, "not an svg at all").unwrap();
+        assert_eq!(svg_dimensions(&path), None);
     }
 }

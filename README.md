@@ -45,7 +45,8 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches
 - **Formats** — reads JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF,
-  ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI; crop-save writes JPEG, PNG, WebP,
+  ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI and SVG (static, rasterized with
+  resvg, system fonts included); crop-save writes JPEG, PNG, WebP,
   BMP, TIFF, GIF (keeps the animation) and ICO (capped at 256×256)
 
 ## Keyboard shortcuts
