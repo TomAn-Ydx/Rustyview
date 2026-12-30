@@ -1710,7 +1710,7 @@ fn render_about(theme: &Theme) -> impl IntoElement {
             div()
                 .text_sm()
                 .text_color(rgb(theme.text_muted))
-                .child("A pure-Rust image viewer inspired by KDE's Gwenview."),
+                .child("A pure-Rust image viewer in the spirit of the GNU Image Manipulation Program."),
         )
         .child(
             div()

@@ -1,4 +1,5 @@
-//! Rustyview — a pure-Rust image viewer inspired by KDE's Gwenview.
+//! Rustyview — a pure-Rust image viewer in the spirit of the GNU Image
+//! Manipulation Program.
 //!
 //! Built on gpui (the UI framework from Zed). All image decoding, rotation
 //! and metadata handling is done with pure-Rust crates (`image`,
@@ -94,7 +95,7 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, ToggleInfo, toggle_info);
 
         cx.bind_keys([
-            // Navigation (Gwenview-style).
+            // Navigation.
             KeyBinding::new("right", Next, None),
             KeyBinding::new("down", Next, None),
             KeyBinding::new("space", Next, None),

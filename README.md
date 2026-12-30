@@ -1,9 +1,10 @@
 # Rustyview
 
-A pure-Rust image viewer inspired by [KDE's Gwenview](https://github.com/kde/gwenview),
-built on [gpui](https://gpui.rs) — the GPU-accelerated UI framework from Zed.
+A pure-Rust image viewer in the spirit of the
+[GNU Image Manipulation Program](https://www.gimp.org), built on
+[gpui](https://gpui.rs) — the GPU-accelerated UI framework from Zed.
 
-No C++, no KDE Frameworks: decoding, rotation, thumbnails and metadata all run on
+Pure Rust end to end: decoding, rotation, thumbnails and metadata all run on
 pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 
 ![Rustyview in its dark theme](docs/screenshot.png)
@@ -98,7 +99,7 @@ instead.
 | `src/icons.rs` | inline SVG icon set, tinted per theme |
 | `src/trash.rs` | FreeDesktop trash move/restore (for the Undo toast) |
 
-## Roadmap (what Gwenview has that rustyview doesn't yet)
+## Roadmap (viewer and editing features not yet implemented)
 
 - AVIF / JPEG-XL decoding, animated WebP
 - Honoring EXIF orientation on display
