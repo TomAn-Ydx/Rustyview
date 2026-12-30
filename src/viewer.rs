@@ -1333,6 +1333,9 @@ impl Viewer {
             .id("rustyview-crop-prompt")
             .absolute()
             .inset_0()
+            // Occlude like the dialog scrim: keep presses on the prompt from
+            // also hitting the crop canvas underneath.
+            .occlude()
             .bg(rgb(theme.scrim).opacity(theme.scrim_opacity()))
             .flex()
             .items_center()
@@ -1444,6 +1447,10 @@ impl Viewer {
             .id("rustyview-dialog")
             .absolute()
             .inset_0()
+            // Occlude: without it gpui's hit test still lists the hitboxes
+            // behind the scrim (the canvas), so a press on the dialog's close
+            // button would also start a canvas drag underneath.
+            .occlude()
             .bg(rgb(theme.scrim).opacity(theme.scrim_opacity()))
             .flex()
             .items_center()
