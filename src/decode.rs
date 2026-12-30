@@ -111,6 +111,36 @@ pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
     Ok(buffer)
 }
 
+/// Apply rotation/flips to an already decoded image, purely in memory —
+/// no disk access. The frames stay in gpui's BGRA layout; rotate and flip
+/// merely rearrange pixels and do not care about channel order, so no
+/// channel swapping is involved. This keeps rotate/flip edits fast: the
+/// file is decoded from disk exactly once, untransformed.
+pub fn transform(
+    render: &Arc<RenderImage>,
+    rotation: u16,
+    flip_horizontal: bool,
+    flip_vertical: bool,
+) -> Arc<RenderImage> {
+    let frames: Vec<Frame> = (0..render.frame_count())
+        .filter_map(|index| {
+            let size = render.size(index);
+            let bytes = render.as_bytes(index)?.to_vec();
+            // The channels are BGRA, but the buffer is treated as opaque.
+            let mut buffer = RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes)?;
+            buffer = rotate(&buffer, rotation);
+            if flip_horizontal {
+                buffer = imageops::flip_horizontal(&buffer);
+            }
+            if flip_vertical {
+                buffer = imageops::flip_vertical(&buffer);
+            }
+            Some(Frame::from_parts(buffer, 0, 0, render.delay(index)))
+        })
+        .collect();
+    Arc::new(RenderImage::new(frames))
+}
+
 /// Encode an RGBA image as PNG bytes.
 pub fn to_png_bytes(image: &RgbaImage) -> anyhow::Result<Vec<u8>> {
     use image::ImageEncoder;
@@ -195,6 +225,94 @@ mod tests {
             &[0, 0, 255, 255],
             "red pixel should be stored BGRA"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The in-memory transform used for rotate/flip edits must produce
+    /// exactly the pixels the old disk-decode-per-edit path produced.
+    #[test]
+    fn transform_matches_disk_decode() {
+        let dir = std::env::temp_dir().join(format!("rustyview-transform-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("grid.png");
+        // 3x2 grid with a distinct colour per pixel.
+        let mut image = image::RgbaImage::new(3, 2);
+        for y in 0..2 {
+            for x in 0..3 {
+                image.put_pixel(x, y, image::Rgba([(x * 80) as u8, (y * 120) as u8, 200, 255]));
+            }
+        }
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .unwrap();
+
+        let request = |rotation: u16, flip_h: bool, flip_v: bool| DecodeRequest {
+            path: file.clone(),
+            rotation,
+            flip_horizontal: flip_h,
+            flip_vertical: flip_v,
+            max_dimension: None,
+            generation: 0,
+        };
+        let base = decode(&request(0, false, false)).unwrap();
+        for (rotation, flip_h, flip_v) in [(90, false, false), (180, true, false), (270, false, true)] {
+            let direct = decode(&request(rotation, flip_h, flip_v)).unwrap();
+            let fast = super::transform(&base, rotation, flip_h, flip_v);
+            assert_eq!(fast.frame_count(), direct.frame_count());
+            assert_eq!(fast.size(0), direct.size(0));
+            assert_eq!(fast.as_bytes(0), direct.as_bytes(0), "rotation {rotation}");
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// On-demand comparison of the two rotate/flip strategies (not run in
+    /// CI): decoding the file per edit versus transforming decoded pixels.
+    #[test]
+    #[ignore]
+    fn bench_transform_vs_disk_decode() {
+        let dir = std::env::temp_dir().join(format!("rustyview-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.png");
+        // 6000x4000: roughly a 24 MP phone photo.
+        let image = image::RgbaImage::from_fn(6000, 4000, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+        });
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .unwrap();
+
+        let base = decode(&DecodeRequest {
+            path: file.clone(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        })
+        .unwrap();
+
+        let start = std::time::Instant::now();
+        let direct = decode(&DecodeRequest {
+            path: file.clone(),
+            rotation: 90,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        })
+        .unwrap();
+        println!("disk decode + rotate: {:?}", start.elapsed());
+
+        let start = std::time::Instant::now();
+        let fast = super::transform(&base, 90, false, false);
+        println!("in-memory transform:  {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let fast2 = super::transform(&base, 90, false, false);
+        println!("in-memory transform 2:{:?}", start.elapsed());
+        assert_eq!(fast.as_bytes(0), direct.as_bytes(0));
+        assert_eq!(fast2.as_bytes(0), direct.as_bytes(0));
 
         std::fs::remove_dir_all(&dir).ok();
     }

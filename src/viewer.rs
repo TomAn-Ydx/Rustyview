@@ -185,7 +185,21 @@ pub struct Viewer {
     /// In-editor working pixels after an applied crop. The file on disk is
     /// untouched until an explicit save; this only lives for the session.
     applied: Option<AppliedEdit>,
+    /// The rotation/flip combination currently transforming in the
+    /// background, so repeated frames don't spawn duplicate tasks.
+    transform_pending: Option<TransformKey>,
+    /// Bounded recent cache of transformed display pixels: rotating or
+    /// flipping is an in-memory rearrangement of the once-decoded file,
+    /// never another disk decode. Most recent first.
+    transforms: Vec<(TransformKey, Arc<gpui::RenderImage>)>,
 }
+
+/// Cache key for transformed display pixels: file, decode generation,
+/// whether the base is an applied crop's pixels, and the transform.
+type TransformKey = (PathBuf, u64, bool, u16, bool, bool);
+
+/// How many transformed display results to keep around.
+const MAX_TRANSFORMS: usize = 4;
 
 /// Pixels produced by an applied crop: the gpui render image for display
 /// and the RGBA buffer the save pipeline writes from.
@@ -251,6 +265,8 @@ impl Viewer {
             save_menu_open: false,
             crop_prompt: false,
             applied: None,
+            transform_pending: None,
+            transforms: Vec::new(),
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -1938,14 +1954,68 @@ impl Viewer {
             };
         };
 
-        let request = self.decode_request(entry.path.clone());
-
+        let transforms = match &self.crop {
+            Some(crop) => (crop.rotation, crop.flip_h, crop.flip_v),
+            None => (self.rotation, self.flip, false),
+        };
+        // The file is decoded exactly once, untransformed; rotation and
+        // flips are applied to those pixels in memory afterwards, so
+        // rotate/flip edits never re-read the file from disk.
+        let request = DecodeRequest {
+            path: entry.path.clone(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: self.decode_generation,
+        };
         // An applied crop replaces the decoded file pixels for the session.
-        let asset: Option<Result<Arc<gpui::RenderImage>, String>> = self
+        let base: Option<Result<Arc<gpui::RenderImage>, String>> = self
             .applied
             .as_ref()
             .map(|applied| Ok(applied.render.clone()))
             .or_else(|| window.use_asset::<decode::ImageAsset>(&request, cx));
+        let asset = match base {
+            Some(Ok(base)) if transforms == (0, false, false) => Some(Ok(base)),
+            Some(Ok(base)) => {
+                let key = (
+                    entry.path.clone(),
+                    self.decode_generation,
+                    self.applied.is_some(),
+                    transforms.0,
+                    transforms.1,
+                    transforms.2,
+                );
+                if let Some((_, render)) = self.transforms.iter().find(|(k, _)| *k == key) {
+                    Some(Ok(render.clone()))
+                } else {
+                    if self.transform_pending.as_ref() != Some(&key) {
+                        self.transform_pending = Some(key.clone());
+                        let pending = key.clone();
+                        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+                            let render = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    decode::transform(&base, transforms.0, transforms.1, transforms.2)
+                                })
+                                .await;
+                            let _ = this.update(cx, |viewer, cx| {
+                                if viewer.transform_pending.as_ref() == Some(&pending) {
+                                    viewer.transform_pending = None;
+                                }
+                                viewer.transforms.retain(|(k, _)| *k != pending);
+                                viewer.transforms.insert(0, (pending, render));
+                                viewer.transforms.truncate(MAX_TRANSFORMS);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    None
+                }
+            }
+            other => other,
+        };
         match asset {
             Some(Ok(render_image)) => {
                 let image_size = render_image.size(0);
