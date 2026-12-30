@@ -1397,13 +1397,13 @@ impl Viewer {
         theme: &Theme,
     ) -> impl IntoElement {
         // While cropping, the whole canvas carries the active cursor hint
-        // (resize / grab / crosshair) so it persists when a drag leaves the
+        // (resize / grab / arrow) so it persists when a drag leaves the
         // element it started on.
         let cropping = self.crop.is_some();
         let crop_cursor = match self.crop_drag {
             Some(CropDrag::Resize(handle)) => handle_cursor(handle),
             Some(CropDrag::Move { .. }) => gpui::CursorStyle::ClosedHand,
-            Some(CropDrag::New { .. }) | None => gpui::CursorStyle::Crosshair,
+            Some(CropDrag::New { .. }) | None => gpui::CursorStyle::Arrow,
         };
         div()
             .id("rustyview-canvas")
@@ -1913,7 +1913,7 @@ impl Viewer {
         let border_cursor = match self.crop_drag {
             Some(CropDrag::Resize(handle)) => handle_cursor(handle),
             Some(CropDrag::Move { .. }) => gpui::CursorStyle::ClosedHand,
-            Some(CropDrag::New { .. }) => gpui::CursorStyle::Crosshair,
+            Some(CropDrag::New { .. }) => gpui::CursorStyle::Arrow,
             None => gpui::CursorStyle::OpenHand,
         };
         let rx = (screen.left + crop.rect.x0 * s).max(0.0);
