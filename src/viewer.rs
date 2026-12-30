@@ -1267,6 +1267,15 @@ impl Viewer {
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> impl IntoElement {
+        // While cropping, the whole canvas carries the active cursor hint
+        // (resize / grab / crosshair) so it persists when a drag leaves the
+        // element it started on.
+        let cropping = self.crop.is_some();
+        let crop_cursor = match self.crop_drag {
+            Some(CropDrag::Resize(handle)) => handle_cursor(handle),
+            Some(CropDrag::Move { .. }) => gpui::CursorStyle::ClosedHand,
+            Some(CropDrag::New { .. }) | None => gpui::CursorStyle::Crosshair,
+        };
         div()
             .id("rustyview-canvas")
             .flex_1()
@@ -1370,8 +1379,8 @@ impl Viewer {
                 }),
             )
             .child(self.render_image_content(window, cx, theme))
-            .when(self.crop.is_some(), |this| {
-                this.child(self.render_crop_overlay(theme))
+            .when(cropping, |this| {
+                this.cursor(crop_cursor).child(self.render_crop_overlay(theme))
             })
     }
 
@@ -1771,6 +1780,15 @@ impl Viewer {
         let s = screen.scale;
         let canvas_w = self.canvas_size.width.as_f32();
         let canvas_h = self.canvas_size.height.as_f32();
+        // The rectangle grabs with a hand; while it is being moved the
+        // hand closes, and a resize drag keeps its resize cursor even
+        // when the pointer strays back over the rectangle.
+        let border_cursor = match self.crop_drag {
+            Some(CropDrag::Resize(handle)) => handle_cursor(handle),
+            Some(CropDrag::Move { .. }) => gpui::CursorStyle::ClosedHand,
+            Some(CropDrag::New { .. }) => gpui::CursorStyle::Crosshair,
+            None => gpui::CursorStyle::OpenHand,
+        };
         let rx = (screen.left + crop.rect.x0 * s).max(0.0);
         let ry = (screen.top + crop.rect.y0 * s).max(0.0);
         let rw = crop.rect.width() * s;
@@ -1824,7 +1842,8 @@ impl Viewer {
                     .w(px(rw))
                     .h(px(rh))
                     .border_1()
-                    .border_color(gpui::white().opacity(0.9)),
+                    .border_color(gpui::white().opacity(0.9))
+                    .cursor(border_cursor),
             );
         // Drag handles on the corners and edge midpoints.
         for handle in [
@@ -1848,7 +1867,8 @@ impl Viewer {
                     .rounded(px(2.0))
                     .bg(gpui::white())
                     .border_1()
-                    .border_color(rgb(theme.card_border)),
+                    .border_color(rgb(theme.card_border))
+                    .cursor(handle_cursor(handle)),
             );
         }
         overlay.into_any_element()
@@ -2566,7 +2586,17 @@ fn panel_button(
         .on_click(move |_: &ClickEvent, _window, cx| on_click(&root, cx))
 }
 
-/// Which crop handle is under the pointer (image-space point), corners
+/// Cursor shown while hovering or dragging a crop handle.
+fn handle_cursor(handle: CropHandle) -> gpui::CursorStyle {
+    match handle {
+        CropHandle::N | CropHandle::S => gpui::CursorStyle::ResizeUpDown,
+        CropHandle::E | CropHandle::W => gpui::CursorStyle::ResizeLeftRight,
+        CropHandle::NW | CropHandle::SE => gpui::CursorStyle::ResizeUpLeftDownRight,
+        CropHandle::NE | CropHandle::SW => gpui::CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+/// Which handle is under the pointer (image-space point), corners
 /// first, within `reach` screen pixels.
 fn hit_handle(rect: CropRect, point: (f32, f32), scale: f32) -> Option<CropHandle> {
     const REACH: f32 = 10.0;
