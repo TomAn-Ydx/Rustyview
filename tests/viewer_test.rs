@@ -47,6 +47,8 @@ fn opens_a_single_image_file(cx: &mut TestAppContext) {
     });
     let viewer = viewer.unwrap();
     app.set_root_view(viewer.clone());
+    // The folder scan runs in the background; let it finish first.
+    cx.run_until_parked();
 
     // Opening a file selects it inside its containing folder.
     assert_eq!(
@@ -181,6 +183,8 @@ fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
     });
     let viewer = viewer.unwrap();
     app.set_root_view(viewer.clone());
+    // The folder scan runs in the background; let it finish first.
+    cx.run_until_parked();
 
     // Preferences from the settings file are restored on launch.
     let (info_at_start, dark_at_start) = cx.read_entity(&viewer, |viewer, _| {

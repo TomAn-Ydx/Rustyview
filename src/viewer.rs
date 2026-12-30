@@ -119,6 +119,13 @@ pub struct Viewer {
     /// Needed to drive window-level things (fullscreen) from app actions.
     window_handle: Option<AnyWindowHandle>,
 
+    /// Folder currently being scanned in the background. While this is set
+    /// the canvas shows a scan indicator instead of waiting for the window
+    /// to block on header parsing.
+    scanning: Option<PathBuf>,
+    /// Selection to apply once the background scan finishes.
+    pending_selection: Option<PathBuf>,
+
     dark: bool,
     menu_open: bool,
     zoom_menu_open: bool,
@@ -148,6 +155,8 @@ impl Viewer {
             slideshow_task: None,
             focus_handle: cx.focus_handle(),
             window_handle: None,
+            scanning: None,
+            pending_selection: None,
             dark: settings.dark,
             menu_open: false,
             zoom_menu_open: false,
@@ -188,18 +197,43 @@ impl Viewer {
         selected: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let library = match Library::scan(folder) {
-            Ok(library) => library,
-            Err(err) => {
-                log::error!("failed to scan folder: {err}");
-                return;
-            }
-        };
+        // Paint right away: the scan parses the header of every file in the
+        // folder, which on large folders takes seconds. Doing it in the
+        // background keeps the first frame (scan indicator) instant.
+        self.scanning = Some(folder.clone());
+        self.pending_selection = selected;
+        cx.notify();
 
-        self.index = selected
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async move { Library::scan(folder) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match scanned {
+                Ok(library) => viewer.finish_scan(library, cx),
+                Err(err) => {
+                    log::error!("failed to scan folder: {err}");
+                    viewer.scanning = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Apply a finished background folder scan.
+    fn finish_scan(&mut self, library: Library, cx: &mut Context<Self>) {
+        // A newer open_folder_in may have superseded this scan.
+        if self.scanning.as_ref() != Some(&library.folder) {
+            return;
+        }
+        self.scanning = None;
+        self.index = self
+            .pending_selection
             .as_ref()
             .and_then(|path| library.index_of(path))
             .unwrap_or(0);
+        self.pending_selection = None;
         self.rotation = 0;
         self.flip = false;
         self.zoom = Zoom::Fit;
@@ -1197,7 +1231,11 @@ impl Viewer {
         theme: &Theme,
     ) -> AnyElement {
         let Some(entry) = self.current().cloned() else {
-            return self.render_empty_state(theme).into_any_element();
+            return if self.scanning.is_some() {
+                self.render_scan_state(theme).into_any_element()
+            } else {
+                self.render_empty_state(theme).into_any_element()
+            };
         };
 
         let request = DecodeRequest {
@@ -1270,6 +1308,20 @@ impl Viewer {
                         |this, delta| this.bg(gpui::white().opacity(delta)),
                     ),
             )
+    }
+
+    /// Shown while the folder scan runs in the background.
+    fn render_scan_state(&self, theme: &Theme) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_color(rgb(theme.text_muted))
+            .child(div().text_lg().child("Scanning folder…"))
+            .child(self.render_loading())
     }
 
     fn render_empty_state(&self, theme: &Theme) -> impl IntoElement {
