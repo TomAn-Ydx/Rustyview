@@ -9,9 +9,11 @@ use gpui::{
     AnimationExt, AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context,
     Entity, KeyDownEvent, TitlebarOptions, WindowBounds, WindowOptions,
     FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Task, TouchPhase, Window, div, img,
+    PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, TouchPhase,
+    Window, div, img,
     prelude::*, px, rgb, size, svg,
 };
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, ValueMapping};
 
 use crate::decode::{self, DecodeRequest};
 use crate::exif::{self, ImageInfo};
@@ -130,14 +132,40 @@ pub struct Viewer {
     dark: bool,
     menu_open: bool,
     zoom_menu_open: bool,
+    /// gpui-kit slider state driving the zoom pill expansion.
+    zoom_slider: Entity<SliderState>,
+    /// Keeps the slider subscription alive for the entity's lifetime.
+    #[allow(dead_code)] // held for the side effect of staying subscribed
+    zoom_slider_sub: Subscription,
+    zoom_slider_open: bool,
     toast: Option<Toast>,
     /// Bumped on every toast so the auto-dismiss task can detect staleness.
     toast_seq: u64,
+    /// Tracks the info panel scroll; drives the custom auto-hiding scrollbar.
+    info_scroll: gpui::ScrollHandle,
+    /// Whether the pointer is over the info panel (shows its scrollbar).
+    info_bar_hover: bool,
 }
 
 impl Viewer {
     pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
+        // Zoom slider: logarithmic over the whole zoom range so small
+        // values get as much drag travel as big ones.
+        let zoom_slider = cx.new(|_| {
+            SliderState::new()
+                .min(MIN_ZOOM)
+                .max(MAX_ZOOM)
+                .step(0.01)
+                .mapping(ValueMapping::Logarithmic)
+                .default_value(1.0)
+        });
+        let zoom_slider_sub = cx.subscribe(&zoom_slider, |this, _entity, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                this.zoom = Zoom::Level(value.start().clamp(MIN_ZOOM, MAX_ZOOM));
+                cx.notify();
+            }
+        });
         let mut this = Self {
             library: None,
             index: 0,
@@ -160,8 +188,13 @@ impl Viewer {
             dark: settings.dark,
             menu_open: false,
             zoom_menu_open: false,
+            zoom_slider,
+            zoom_slider_sub,
+            zoom_slider_open: false,
             toast: None,
             toast_seq: 0,
+            info_scroll: gpui::ScrollHandle::new(),
+            info_bar_hover: false,
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -235,9 +268,10 @@ impl Viewer {
         self.pending_selection = None;
         self.rotation = 0;
         self.flip = false;
-        self.zoom = Zoom::Fit;
         self.pan = gpui::Point::default();
         self.library = Some(library);
+        // After the library swap so default_zoom() sees the new entries.
+        self.zoom = self.default_zoom();
         self.load_info(cx);
         cx.notify();
     }
@@ -290,7 +324,7 @@ impl Viewer {
         self.index = index;
         self.rotation = 0;
         self.flip = false;
-        self.zoom = Zoom::Fit;
+        self.zoom = self.default_zoom();
         self.pan = gpui::Point::default();
         self.load_info(cx);
         cx.notify();
@@ -341,6 +375,18 @@ impl Viewer {
         self.zoom = Zoom::Fit;
         self.pan = gpui::Point::default();
         cx.notify();
+    }
+
+    /// Follow zoom changes made elsewhere (wheel, keys, menus) so the
+    /// slider thumb tracks the real zoom. Skips identical values so this
+    /// does not notify on every frame.
+    fn sync_zoom_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let level = self.current_zoom_level();
+        self.zoom_slider.update(cx, |state, cx| {
+            if (state.value().start() - level).abs() > 1e-4 {
+                state.set_value(level, window, cx);
+            }
+        });
     }
 
     pub fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
@@ -430,19 +476,30 @@ impl Viewer {
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
         self.menu_open = !self.menu_open;
         self.zoom_menu_open = false;
+        self.zoom_slider_open = false;
         cx.notify();
     }
 
     fn toggle_zoom_menu(&mut self, cx: &mut Context<Self>) {
         self.zoom_menu_open = !self.zoom_menu_open;
         self.menu_open = false;
+        self.zoom_slider_open = false;
+        cx.notify();
+    }
+
+    /// The magnifier pill expands into a zoom slider instead of stepping.
+    fn toggle_zoom_slider(&mut self, cx: &mut Context<Self>) {
+        self.zoom_slider_open = !self.zoom_slider_open;
+        self.menu_open = false;
+        self.zoom_menu_open = false;
         cx.notify();
     }
 
     fn close_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.menu_open || self.zoom_menu_open {
+        if self.menu_open || self.zoom_menu_open || self.zoom_slider_open {
             self.menu_open = false;
             self.zoom_menu_open = false;
+            self.zoom_slider_open = false;
             cx.notify();
         }
     }
@@ -523,6 +580,21 @@ impl Viewer {
             .max(MIN_ZOOM)
     }
 
+    /// Zoom for a freshly loaded image: actual size (100%) when the image
+    /// already fits the canvas, fit-to-canvas when it is larger.
+    fn default_zoom(&self) -> Zoom {
+        let Some((image_width, image_height)) = self.displayed_image_size() else {
+            return Zoom::Fit;
+        };
+        let canvas_width = self.canvas_size.width.as_f32();
+        let canvas_height = self.canvas_size.height.as_f32();
+        if image_width <= canvas_width && image_height <= canvas_height {
+            Zoom::Actual
+        } else {
+            Zoom::Fit
+        }
+    }
+
     // --- file operations -----------------------------------------------------
 
     /// Native "open folder" dialog, then browse the picked folder.
@@ -595,7 +667,7 @@ impl Viewer {
         }
         self.rotation = 0;
         self.flip = false;
-        self.zoom = Zoom::Fit;
+        self.zoom = self.default_zoom();
         self.pan = gpui::Point::default();
         self.load_info(cx);
         self.show_toast("Moved to Trash".into(), Some(Undo::RestoreTrash(record)), cx);
@@ -687,6 +759,7 @@ impl Viewer {
             px((window_size.width.as_f32() - info_width).max(50.0)),
             px((window_size.height.as_f32() - TOOLBAR_HEIGHT).max(50.0)),
         );
+        self.sync_zoom_slider(window, cx);
 
         div()
             .size_full()
@@ -705,11 +778,11 @@ impl Viewer {
                     .overflow_hidden()
                     .child(self.render_canvas(window, cx, &root, theme))
                     .child(if self.show_info {
-                        self.render_info_panel(theme).into_any_element()
+                        self.render_info_panel(&root, theme).into_any_element()
                     } else {
                         div().into_any_element()
                     })
-                    .when(self.menu_open || self.zoom_menu_open, |this| {
+                    .when(self.menu_open || self.zoom_menu_open || self.zoom_slider_open, |this| {
                         // Click-away scrim behind the open popover.
                         let root = root.clone();
                         this.child(
@@ -990,10 +1063,36 @@ impl Viewer {
                 theme,
                 "zoom-in",
                 PILL_ICON,
-                false,
-                "Zoom in (+)",
-                |root, _window, cx| root.update(cx, |viewer, cx| viewer.zoom_in(cx)),
+                self.zoom_slider_open,
+                "Zoom slider",
+                |root, _window, cx| root.update(cx, |viewer, cx| viewer.toggle_zoom_slider(cx)),
             ))
+            .when(self.zoom_slider_open, |this| {
+                this.child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .flex()
+                            .items_center()
+                            .child(
+                                Slider::new(&self.zoom_slider)
+                                    .flex_1()
+                                    .bg(rgb(theme.accent))
+                                    .text_color(rgb(theme.accent_text))
+                                    .rounded(px(4.0)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.0))
+                            .text_sm()
+                            .text_color(rgb(theme.text_muted))
+                            .child(format!(
+                                "{}%",
+                                (self.current_zoom_level() * 100.0).round() as i32
+                            )),
+                    )
+            })
             .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
             .child(icon_button(
                 "zoom-menu",
@@ -1316,7 +1415,7 @@ impl Viewer {
             )
     }
 
-    fn render_info_panel(&self, theme: &Theme) -> impl IntoElement {
+    fn render_info_panel(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
         let folder = self.library.as_ref().map(|library| {
             library
                 .folder
@@ -1329,9 +1428,23 @@ impl Viewer {
             .and_then(|entry| entry.dimensions)
             .map(|(width, height)| format!("{width} × {height}"))
             .unwrap_or_else(|| "—".to_string());
+        let transparent = self
+            .info
+            .as_ref()
+            .map(|info| info.transparent)
+            .unwrap_or(false);
         let format = entry
             .map(|entry| library::format_label(&entry.path))
             .unwrap_or_else(|| "—".to_string());
+        let format = if transparent {
+            format!("{format}, Transparent")
+        } else {
+            format
+        };
+        let dpi = self
+            .info
+            .as_ref()
+            .and_then(|info| info.dpi.clone());
         let file_size = self
             .info
             .as_ref()
@@ -1353,83 +1466,133 @@ impl Viewer {
             .map(|info| info.exif_fields.clone())
             .unwrap_or_default();
 
+        // Custom auto-hiding scrollbar: gpui draws no visible scrollbar for
+        // overflow areas, so the thumb is drawn from the scroll handle and
+        // only shown while the pointer is over the panel.
+        let max_offset = self.info_scroll.max_offset().y.as_f32();
+        let viewport = self.info_scroll.bounds().size.height.as_f32();
+        let thumb = (max_offset > 1.0 && viewport > 0.0 && self.info_bar_hover).then(|| {
+            let thumb_h =
+                (viewport * viewport / (viewport + max_offset)).clamp(28.0, viewport);
+            // Scroll offsets are negative (0 at top, -max at bottom).
+            let scrolled = -self.info_scroll.offset().y.as_f32();
+            let thumb_top = (scrolled / max_offset) * (viewport - thumb_h);
+            (thumb_top, thumb_h)
+        });
+
+        let hover_root = root.clone();
         div()
             .id("rustyview-info-panel")
             .w(px(INFO_PANEL_WIDTH))
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .overflow_y_scroll()
+            .relative()
+            // overflow_hidden also zeroes the flex item's automatic minimum
+            // size, so the panel keeps the row's height and the inner scroll
+            // container is what overflows (and thus scrollable).
+            .overflow_hidden()
             .bg(rgb(theme.window_bg))
             .border_l_1()
             .border_color(rgb(theme.divider))
-            .when_some(folder, |this, folder| {
-                this.child(
-                    info_card(theme)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(info_row(theme, "Folder", folder))
-                        .child(icon_svg("folder", theme.text_muted, MENU_ICON)),
-                )
+            .on_hover(move |hovered, _window, cx| {
+                hover_root.update(cx, |viewer, cx| {
+                    viewer.info_bar_hover = *hovered;
+                    cx.notify();
+                });
             })
             .child(
-                info_card(theme)
+                div()
+                    .id("rustyview-info-scroll")
+                    .size_full()
                     .flex()
                     .flex_col()
-                    .child(info_row(theme, "Image Size", dimensions))
-                    .child(info_divider(theme))
-                    .child(info_row(theme, "Image Format", format))
-                    .child(info_divider(theme))
-                    .child(info_row(theme, "File Size", file_size)),
-            )
-            .child(
-                info_card(theme)
-                    .flex()
-                    .flex_col()
-                    .child(info_row(theme, "File Created", created))
-                    .child(info_divider(theme))
-                    .child(info_row(theme, "File Modified", modified)),
-            )
-            .when(!exif_fields.is_empty(), |this| {
-                this.child(
-                    info_card(theme)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
+                    .gap_3()
+                    .p_3()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.info_scroll)
+                    .when_some(folder, |this, folder| {
+                        this.child(
+                            info_card(theme)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(info_row(theme, "Folder", folder))
+                                .child(icon_svg("folder", theme.text_muted, MENU_ICON)),
+                        )
+                    })
+                    .child(
+                        info_card(theme)
+                            .flex()
+                            .flex_col()
+                            .child(info_row(theme, "Image Size", dimensions))
+                            .when_some(dpi, |this, dpi| {
+                                this.child(info_divider(theme))
+                                    .child(info_row(theme, "DPI", dpi))
+                            })
+                            .child(info_divider(theme))
+                            .child(info_row(theme, "Image Format", format))
+                            .child(info_divider(theme))
+                            .child(info_row(theme, "File Size", file_size)),
+                    )
+                    .child(
+                        info_card(theme)
+                            .flex()
+                            .flex_col()
+                            .child(info_row(theme, "File Created", created))
+                            .child(info_divider(theme))
+                            .child(info_row(theme, "File Modified", modified)),
+                    )
+                    .when(!exif_fields.is_empty(), |this| {
+                        // NB: rows are appended with child() in a loop. A
+                        // children(iterator) call here made gpui drop the
+                        // whole card from the laid-out tree.
+                        let mut card = info_card(theme).flex().flex_col().gap_2();
+                        card = card.child(
                             div()
                                 .text_sm()
                                 .text_color(rgb(theme.text_muted))
                                 .child("Details"),
-                        )
-                        .children(exif_fields.into_iter().map(|(label, value)| {
+                        );
+                        for (label, value) in &exif_fields {
+                            card = card.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(theme.text_muted))
+                                            .child(label.clone()),
+                                    )
+                                    .child(div().text_sm().child(value.clone())),
+                            );
+                        }
+                        this.child(card)
+                    })
+                    .when(self.library.is_none(), |this| {
+                        this.child(info_card(theme).child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(label),
-                                )
-                                .child(div().text_sm().child(value))
-                        })),
-                )
-            })
-            .when(self.library.is_none(), |this| {
-                this.child(info_card(theme).child(
+                                .text_sm()
+                                .text_color(rgb(theme.text_muted))
+                                .child("Open a folder with Ctrl+O to browse images."),
+                        ))
+                    }),
+            )
+            .when_some(thumb, |this, (top, height)| {
+                this.child(
                     div()
-                        .text_sm()
-                        .text_color(rgb(theme.text_muted))
-                        .child("Open a folder with Ctrl+O to browse images."),
-                ))
+                        .absolute()
+                        .right(px(3.0))
+                        .top(px(top))
+                        .w(px(5.0))
+                        .h(px(height))
+                        .rounded_full()
+                        .bg(rgb(theme.text_muted))
+                        .opacity(0.55),
+                )
             })
     }
 }

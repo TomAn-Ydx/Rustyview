@@ -141,6 +141,24 @@ fn exif_rows_are_unique_per_format() {
     assert_eq!(dates[0].1, "2022:11:06 12:00:00");
 }
 
+/// DPI comes from XResolution/YResolution + ResolutionUnit; transparency is
+/// detected from actual decoded pixels (JPEGs never report it).
+#[test]
+fn dpi_and_transparency_detected() {
+    let fixture = |name: &str| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    };
+
+    // The PNG fixture records 300 dpi (inch unit) and has transparent pixels.
+    let info = rustyview::exif::load_info(&fixture("exif_sample.png"));
+    assert_eq!(info.dpi.as_deref(), Some("300"));
+    assert!(info.transparent, "PNG fixture contains a transparent pixel");
+
+    // The JPG fixture carries no resolution tags and no alpha channel.
+    let info = rustyview::exif::load_info(&fixture("exif_sample.jpg"));
+    assert!(!info.transparent, "JPEGs cannot be transparent");
+}
+
 #[test]
 fn trash_move_and_restore_round_trip() {
     let dir = std::env::temp_dir().join(format!("rustyview-trash-{}", std::process::id()));

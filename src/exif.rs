@@ -13,6 +13,10 @@ pub struct ImageInfo {
     pub modified: Option<String>,
     /// Curated EXIF rows ("Camera make", "Exposure time", ...).
     pub exif_fields: Vec<(String, String)>,
+    /// Image resolution in dots per inch, e.g. "300", if the file records it.
+    pub dpi: Option<String>,
+    /// True when the image actually contains transparent pixels.
+    pub transparent: bool,
 }
 
 /// Collect everything we know about a file: basic facts first, then EXIF.
@@ -23,6 +27,8 @@ pub fn load_info(path: &Path) -> ImageInfo {
         created: None,
         modified: None,
         exif_fields: Vec::new(),
+        dpi: None,
+        transparent: false,
     };
 
     if let Ok(metadata) = std::fs::metadata(path) {
@@ -34,11 +40,66 @@ pub fn load_info(path: &Path) -> ImageInfo {
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut reader = std::io::BufReader::new(&mut file);
         if let Ok(exif) = Reader::new().read_from_container(&mut reader) {
+            info.dpi = extract_dpi(&exif);
             add_exif_fields(&exif, &mut info.exif_fields);
         }
     }
 
+    info.transparent = has_transparent_pixels(path);
+
     info
+}
+
+/// Resolution as dots per inch, from XResolution/YResolution and the unit
+/// tag (1 = none, 2 = inch, 3 = cm).
+fn extract_dpi(exif: &exif::Exif) -> Option<String> {
+    let mut x = None;
+    let mut y = None;
+    let mut unit = None;
+    for field in exif.fields() {
+        match field.tag {
+            Tag::XResolution => x = to_f64(&field.value),
+            Tag::YResolution => y = to_f64(&field.value),
+            Tag::ResolutionUnit => unit = to_f64(&field.value),
+            _ => {}
+        }
+    }
+    let (x, y) = match (x, y) {
+        (Some(x), Some(y)) => (x, y),
+        _ => return None,
+    };
+    let factor = match unit? {
+        2.0 => 1.0,
+        3.0 => 2.54,
+        _ => return None,
+    };
+    let (x, y) = (x * factor, y * factor);
+    if (x - y).abs() < 0.005 {
+        Some(format!("{}", x.round() as i64))
+    } else {
+        Some(format!("{} × {}", x.round() as i64, y.round() as i64))
+    }
+}
+
+/// True when any decoded pixel is not fully opaque. JPEGs are skipped
+/// (no alpha channel exists); everything else is decoded once and probed
+/// on a downscaled copy so huge images stay cheap to scan.
+fn has_transparent_pixels(path: &Path) -> bool {
+    let Ok(reader) = image::ImageReader::open(path) else {
+        return false;
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return false;
+    };
+    if matches!(reader.format(), Some(image::ImageFormat::Jpeg)) {
+        return false;
+    }
+    let Ok(decoded) = reader.decode() else {
+        return false;
+    };
+    let rgba = decoded.to_rgba8();
+    let probe = image::imageops::thumbnail(&rgba, 256, 256);
+    probe.pixels().any(|pixel| pixel.0[3] < 255)
 }
 
 /// Format a timestamp the way the mockup does: "30.12.2026 14:21".

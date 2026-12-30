@@ -16,14 +16,17 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 - **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse
   wheel, touchpad scroll or pinch — all anchored on the cursor / pinch
   centre — or the zoom pill), pan by dragging, 90° rotation, horizontal
-  flip, animated GIF playback
+  flip, animated GIF playback; images that fit the window open at 100% and
+  larger ones are shrunk to fit
 - **Floating pills** — prev/next navigation bottom-left, zoom controls
-  (with dropdown menu) bottom-right
-- **Card-style info panel** (`i`) — folder, image size / format / file size,
-  created / modified stamps, and EXIF details (camera, exposure, ISO, GPS, …)
-  from every format that carries them (JPEG, TIFF, PNG, WebP, HEIF); the row
-  list is deduplicated, so double ISO tags or repeated date stamps collapse
-  to one entry
+  bottom-right: the magnifier expands into a logarithmic slider (gpui-kit
+  `Slider`) with a live percentage readout, the chevron opens the preset menu
+- **Card-style info panel** (`i`) — folder, image size / DPI / format
+  (flagged `Transparent` when the pixels are) / file size, created /
+  modified stamps, and EXIF details (camera, exposure, ISO, GPS, …) from
+  every format that carries them (JPEG, TIFF, PNG, WebP, HEIF); the row list
+  is deduplicated, so double ISO tags or repeated date stamps collapse to
+  one entry; the panel scrolls with an auto-hiding scrollbar when it overflows
 - **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
   (with Undo toast), fullscreen, keyboard shortcuts and about (each opens as
   its own opaque modal window, dismissible with Esc)

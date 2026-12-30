@@ -168,6 +168,9 @@ pub fn run(initial_path: Option<PathBuf>) {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            // gpui-kit components (zoom slider) need their global state,
+            // including the component theme, initialized at entry.
+            gpui_kit::component::init(cx);
             cx.activate(true);
             let app = RustyviewApp::default();
             app.register(cx);
