@@ -744,14 +744,7 @@ impl Viewer {
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let edited = match base {
-                        Some(buffer) => crop::edited_from(buffer, &crop),
-                        None => crop::edited_image(&entry.path, &crop)?,
-                    };
-                    crop::save_image(&entry.path, &edited)?;
-                    anyhow::Ok(edited.dimensions())
-                })
+                .spawn(async move { crop::save_edited(&entry.path, base, &crop) })
                 .await;
             let _ = this.update(cx, |viewer, cx| match result {
                 Ok((w, h)) => {
@@ -821,11 +814,7 @@ impl Viewer {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let edited = match base {
-                        Some(buffer) => crop::edited_from(buffer, &crop),
-                        None => crop::edited_image(&entry.path, &crop)?,
-                    };
-                    crop::save_image(&save_path, &edited)
+                    crop::save_edited(&save_path, base, &crop).map(|_| ())
                 })
                 .await;
             let _ = this.update(cx, |viewer, cx| match result {

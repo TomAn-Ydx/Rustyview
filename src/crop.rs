@@ -10,7 +10,13 @@
 use std::path::Path;
 
 use anyhow::Context;
-use image::{ImageFormat, RgbaImage, imageops};
+use image::{
+    AnimationDecoder, Frame, ImageFormat, RgbaImage, imageops,
+    codecs::{
+        gif::{GifDecoder, GifEncoder, Repeat},
+        ico::{IcoEncoder, IcoFrame},
+    },
+};
 
 /// Smallest allowed crop rectangle side, in image pixels.
 pub const MIN_SIDE: f32 = 8.0;
@@ -363,7 +369,9 @@ impl CropRect {
 // --- save pipeline ------------------------------------------------------------
 
 /// Formats we can both decode and encode, i.e. what crop mode accepts.
-const ENCODABLE: &[&str] = &["png", "jpg", "jpeg", "jfif", "webp", "bmp", "tif", "tiff"];
+const ENCODABLE: &[&str] = &[
+    "png", "jpg", "jpeg", "jfif", "webp", "bmp", "tif", "tiff", "gif", "ico",
+];
 
 pub fn is_encodable(path: &Path) -> bool {
     path.extension()
@@ -405,14 +413,106 @@ pub fn edited_image(path: &Path, state: &CropState) -> anyhow::Result<RgbaImage>
     Ok(edited_from(buffer, state))
 }
 
+/// Cap on animation frames written back out, mirroring the decode cap.
+const MAX_GIF_FRAMES: usize = 500;
+
+/// Decode every frame of `path` and apply the working rotation/flips/crop to
+/// each, so saving a GIF keeps its animation. The crop rect lives in image
+/// space, so the same rect fits every frame; frames whose dimensions differ
+/// from the first (odd partial-frame GIFs) pass through untouched. Non-GIF
+/// sources yield a single edited frame.
+pub fn edited_gif_frames(path: &Path, state: &CropState) -> anyhow::Result<Vec<Frame>> {
+    let reader = image::ImageReader::open(path)?;
+    let frames: Vec<Frame> = if reader.format() == Some(ImageFormat::Gif) {
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        GifDecoder::new(file)?
+            .into_frames()
+            .take(MAX_GIF_FRAMES)
+            .collect::<image::ImageResult<Vec<_>>>()?
+    } else {
+        vec![Frame::new(reader.decode()?.to_rgba8())]
+    };
+    if frames.is_empty() {
+        anyhow::bail!("{} has no image frames", path.display());
+    }
+    let base_dims = frames[0].buffer().dimensions();
+    let mut edited = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let delay = frame.delay();
+        let (left, top) = (frame.left(), frame.top());
+        let buffer = if frame.buffer().dimensions() == base_dims {
+            edited_from(frame.into_buffer(), state)
+        } else {
+            frame.into_buffer()
+        };
+        edited.push(Frame::from_parts(buffer, left, top, delay));
+    }
+    Ok(edited)
+}
+
+/// Write `frames` as a GIF. More than one frame loops forever; every frame
+/// keeps its own delay.
+pub fn save_gif_frames(path: &Path, frames: &[Frame]) -> anyhow::Result<()> {
+    let file = std::fs::File::create(path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    let mut writer = std::io::BufWriter::new(file);
+    let mut encoder = GifEncoder::new(&mut writer);
+    if frames.len() > 1 {
+        encoder.set_repeat(Repeat::Infinite)?;
+    }
+    for frame in frames {
+        let buffer = frame.buffer().clone();
+        encoder.encode_frame(Frame::from_parts(
+            buffer,
+            frame.left(),
+            frame.top(),
+            frame.delay(),
+        ))?;
+    }
+    Ok(())
+}
+
+/// Apply `state` and write the result to `path`, returning the new pixel
+/// dimensions. GIF targets keep the source animation when the file itself is
+/// animated and no crop was applied in the editor yet — applied crops flatten
+/// to a single frame by design, since the working image is one buffer.
+pub fn save_edited(
+    path: &Path,
+    base: Option<RgbaImage>,
+    state: &CropState,
+) -> anyhow::Result<(u32, u32)> {
+    let target_is_gif = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if base.is_none() && target_is_gif {
+        let frames = edited_gif_frames(path, state)?;
+        let (w, h) = frames[0].buffer().dimensions();
+        save_gif_frames(path, &frames)?;
+        return Ok((w, h));
+    }
+    let edited = match base {
+        Some(buffer) => edited_from(buffer, state),
+        None => edited_image(path, state)?,
+    };
+    let dims = edited.dimensions();
+    save_image(path, &edited)?;
+    Ok(dims)
+}
+
 /// Write `image` to `path`, picking the encoder from the extension. JPEG
-/// gets quality 90; the other formats use their sane defaults.
+/// gets quality 90; ICO is capped at its 256×256 entry limit; GIF writes a
+/// single still frame; anything else is rejected rather than silently
+/// encoded as PNG under the wrong name.
 pub fn save_image(path: &Path, image: &RgbaImage) -> anyhow::Result<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if !ENCODABLE.contains(&ext.as_str()) {
+        anyhow::bail!("cannot write .{ext} files");
+    }
     let file = std::fs::File::create(path)
         .with_context(|| format!("cannot create {}", path.display()))?;
     let mut writer = std::io::BufWriter::new(file);
@@ -425,12 +525,33 @@ pub fn save_image(path: &Path, image: &RgbaImage) -> anyhow::Result<()> {
             image.height(),
             image::ColorType::Rgba8.into(),
         )?;
+    } else if ext == "gif" {
+        save_gif_frames(path, &[Frame::new(image.clone())])?;
+    } else if ext == "ico" {
+        // ICO entries are at most 256×256; shrink bigger images like the
+        // thumbnails do.
+        let (w, h) = (image.width(), image.height());
+        let image = if w.max(h) > 256 {
+            let scale = 256.0 / w.max(h) as f64;
+            let nw = ((w as f64) * scale).round().max(1.0) as u32;
+            let nh = ((h as f64) * scale).round().max(1.0) as u32;
+            imageops::resize(image, nw, nh, imageops::FilterType::Triangle)
+        } else {
+            image.clone()
+        };
+        let frame = IcoFrame::as_png(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+        IcoEncoder::new(&mut writer).encode_images(&[frame])?;
     } else {
         let format = match ext.as_str() {
+            "png" => ImageFormat::Png,
             "webp" => ImageFormat::WebP,
             "bmp" => ImageFormat::Bmp,
-            "tif" | "tiff" => ImageFormat::Tiff,
-            _ => ImageFormat::Png,
+            _ => ImageFormat::Tiff, // "tif" | "tiff"
         };
         image::DynamicImage::ImageRgba8(image.clone()).write_to(&mut writer, format)?;
     }
@@ -556,6 +677,113 @@ mod tests {
         state.rect = CropRect::full((2.0, 4.0));
         let out = edited_image(&file, &state).unwrap();
         assert_eq!(out.dimensions(), (2, 4));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two-frame GIF helper: solid red and blue 4x3 frames, 70 ms each.
+    fn write_two_frame_gif(path: &std::path::Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = std::io::BufWriter::new(file);
+        let mut encoder = GifEncoder::new(&mut writer);
+        encoder.set_repeat(Repeat::Infinite).unwrap();
+        for color in [image::Rgba([255, 0, 0, 255]), image::Rgba([0, 0, 255, 255])] {
+            let buffer = image::ImageBuffer::from_pixel(4, 3, color);
+            encoder
+                .encode_frame(Frame::from_parts(
+                    buffer,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(70, 1),
+                ))
+                .unwrap();
+        }
+    }
+
+    fn gif_frames(path: &std::path::Path) -> Vec<Frame> {
+        let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+        GifDecoder::new(file)
+            .unwrap()
+            .into_frames()
+            .collect::<image::ImageResult<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn gif_save_preserves_animation_and_crop() {
+        let dir = std::env::temp_dir().join(format!("rustyview-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("anim.gif");
+        write_two_frame_gif(&source);
+
+        // Crop the left half of every frame through the unified save path.
+        let mut state = CropState::new((4.0, 3.0), 0, false, false);
+        state.rect = CropRect::new(0.0, 0.0, 2.0, 3.0);
+        let (w, h) = save_edited(&source, None, &state).unwrap();
+        assert_eq!((w, h), (2, 3));
+
+        let frames = gif_frames(&source);
+        assert_eq!(frames.len(), 2, "animation must survive the save");
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (2, 3));
+            assert_eq!(frame.delay(), image::Delay::from_numer_denom_ms(70, 1));
+        }
+        // Frame colours survive the crop: red first, blue second.
+        assert_eq!(frames[0].buffer().get_pixel(0, 0).0[0], 255);
+        assert_eq!(frames[1].buffer().get_pixel(0, 0).0[2], 255);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn gif_still_single_frame_and_non_gif_fallback() {
+        let dir = std::env::temp_dir().join(format!("rustyview-gif2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A still GIF writes exactly one frame.
+        let still = dir.join("still.gif");
+        let img = image::ImageBuffer::from_pixel(3, 3, image::Rgba([0, 255, 0, 255]));
+        save_image(&still, &img).unwrap();
+        assert_eq!(gif_frames(&still).len(), 1);
+
+        // Non-GIF sources fall back to a single edited frame.
+        let png = dir.join("flat.png");
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&png).unwrap()),
+                ImageFormat::Png,
+            )
+            .unwrap();
+        let state = CropState::new((3.0, 3.0), 0, false, false);
+        let frames = edited_gif_frames(&png, &state).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].buffer().dimensions(), (3, 3));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ico_save_caps_at_256_and_unknown_ext_rejected() {
+        let dir = std::env::temp_dir().join(format!("rustyview-ico-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 300x200 shrinks to the 256-wide ICO limit, keeping the aspect.
+        let img = image::ImageBuffer::from_pixel(300, 200, image::Rgba([9, 9, 9, 255]));
+        let ico = dir.join("icon.ico");
+        save_image(&ico, &img).unwrap();
+        let reader = image::ImageReader::open(&ico).unwrap();
+        assert_eq!(reader.format(), Some(ImageFormat::Ico));
+        let decoded = reader.decode().unwrap();
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (256, 171),
+            "ICO should keep the aspect within the 256 cap"
+        );
+
+        // Unknown extensions are rejected instead of writing PNG bytes.
+        let bogus = dir.join("photo.xyz");
+        assert!(save_image(&bogus, &img).is_err());
+        assert!(!bogus.exists());
 
         std::fs::remove_dir_all(&dir).ok();
     }
