@@ -1,0 +1,275 @@
+//! EXIF / file metadata for the info panel.
+
+use std::path::Path;
+
+use exif::{Reader, Tag, Value};
+
+pub struct ImageInfo {
+    /// Ordered `(label, value)` rows for the info panel.
+    pub fields: Vec<(String, String)>,
+}
+
+/// Collect everything we know about a file: basic facts first, then EXIF.
+/// Blocking; call from a background thread.
+pub fn load_info(path: &Path) -> ImageInfo {
+    let mut fields = Vec::new();
+
+    fields.push((
+        "File".into(),
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default(),
+    ));
+    if let Ok(metadata) = std::fs::metadata(path) {
+        fields.push(("Size".into(), human_bytes(metadata.len())));
+    }
+    if let Some(format) = path.extension().and_then(|ext| ext.to_str()) {
+        fields.push(("Format".into(), format.to_uppercase()));
+    }
+    if let Ok((width, height)) = image::image_dimensions(path) {
+        fields.push(("Dimensions".into(), format!("{width} × {height} px")));
+    }
+
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut reader = std::io::BufReader::new(&mut file);
+        if let Ok(exif) = Reader::new().read_from_container(&mut reader) {
+            add_exif_fields(&exif, &mut fields);
+        }
+    }
+
+    ImageInfo { fields }
+}
+
+fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {
+    let mut push = |label: &str, value: Option<String>| {
+        if let Some(value) = value {
+            fields.push((label.to_string(), value));
+        }
+    };
+
+    let mut gps_lat: Option<f64> = None;
+    let mut gps_lon: Option<f64> = None;
+    let mut gps_lat_ref = 'N';
+    let mut gps_lon_ref = 'E';
+
+    for field in exif.fields() {
+        match field.tag {
+            Tag::Make => push("Camera make", text(&field.value)),
+            Tag::Model => push("Camera model", text(&field.value)),
+            Tag::LensModel => push("Lens", text(&field.value)),
+            Tag::Orientation => push("Orientation", orientation(&field.value)),
+            Tag::Software => push("Software", text(&field.value)),
+            Tag::Artist => push("Artist", text(&field.value)),
+            Tag::Copyright => push("Copyright", text(&field.value)),
+            Tag::DateTime => push("Date/time", text(&field.value)),
+            Tag::DateTimeOriginal => push("Date taken", text(&field.value)),
+            Tag::DateTimeDigitized => push("Digitized", text(&field.value)),
+            Tag::ExposureTime => push("Exposure time", exposure_time(&field.value)),
+            Tag::FNumber => push("Aperture", f_number(&field.value)),
+            Tag::PhotographicSensitivity | Tag::ISOSpeed => push("ISO", integer(&field.value)),
+            Tag::ExposureBiasValue => push("Exposure bias", ev(&field.value)),
+            Tag::ExposureProgram => push("Exposure program", exposure_program(&field.value)),
+            Tag::Flash => push("Flash", flash(&field.value)),
+            Tag::FocalLength => push("Focal length", millimeters(&field.value)),
+            Tag::FocalLengthIn35mmFilm => {
+                push("35 mm equiv.", millimeters(&field.value))
+            }
+            Tag::MeteringMode => push("Metering", metering_mode(&field.value)),
+            Tag::WhiteBalance => push("White balance", white_balance(&field.value)),
+            Tag::SensingMethod => push("Sensor", sensing_method(&field.value)),
+            Tag::SceneCaptureType => push("Scene type", scene_capture_type(&field.value)),
+            Tag::GPSLatitudeRef => {
+                gps_lat_ref = text(&field.value).map_or('N', |s| s.chars().next().unwrap_or('N'))
+            }
+            Tag::GPSLongitudeRef => {
+                gps_lon_ref = text(&field.value).map_or('E', |s| s.chars().next().unwrap_or('E'))
+            }
+            Tag::GPSLatitude => gps_lat = deg_min_sec(&field.value),
+            Tag::GPSLongitude => gps_lon = deg_min_sec(&field.value),
+            _ => {}
+        }
+    }
+
+    if let (Some(lat), Some(lon)) = (gps_lat, gps_lon) {
+        let lat = if gps_lat_ref == 'S' { -lat } else { lat };
+        let lon = if gps_lon_ref == 'W' { -lon } else { lon };
+        fields.push(("GPS".into(), format!("{lat:.6}, {lon:.6}")));
+    }
+}
+
+// --- value formatters -------------------------------------------------------
+
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::Ascii(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|item| String::from_utf8_lossy(item).trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+        _ => None,
+    }
+}
+
+fn to_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Rational(items) => items.first().map(|rational| rational.to_f64()),
+        Value::SRational(items) => items.first().map(|rational| rational.to_f64()),
+        Value::Short(items) => items.first().map(|item| *item as f64),
+        Value::Long(items) => items.first().map(|item| *item as f64),
+        Value::SLong(items) => items.first().map(|item| *item as f64),
+        _ => None,
+    }
+}
+
+fn integer(value: &Value) -> Option<String> {
+    to_f64(value).map(|value| format!("{}", value.round() as i64))
+}
+
+fn exposure_time(value: &Value) -> Option<String> {
+    let seconds = to_f64(value)?;
+    if seconds <= 0.0 {
+        return None;
+    }
+    Some(if seconds < 1.0 {
+        format!("1/{} s", (1.0 / seconds).round())
+    } else {
+        format!("{seconds} s")
+    })
+}
+
+fn f_number(value: &Value) -> Option<String> {
+    to_f64(value).map(|value| format!("ƒ/{value:.1}"))
+}
+
+fn ev(value: &Value) -> Option<String> {
+    let value = to_f64(value)?;
+    if value == 0.0 {
+        return Some("0".into());
+    }
+    Some(format!("{value:+.1} EV"))
+}
+
+fn millimeters(value: &Value) -> Option<String> {
+    to_f64(value).map(|value| format!("{value:.0} mm"))
+}
+
+fn orientation(value: &Value) -> Option<String> {
+    match to_f64(value)? as u32 {
+        1 => Some("Normal".into()),
+        2 => Some("Mirrored".into()),
+        3 => Some("Rotated 180°".into()),
+        4 => Some("Mirrored vertically".into()),
+        5 => Some("Mirrored, rotated 90° CCW".into()),
+        6 => Some("Rotated 90° CW".into()),
+        7 => Some("Mirrored, rotated 90° CW".into()),
+        8 => Some("Rotated 90° CCW".into()),
+        _ => None,
+    }
+}
+
+fn exposure_program(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        0 => "Manual".into(),
+        1 => "Program AE".into(),
+        2 => "Aperture-priority AE".into(),
+        3 => "Shutter-priority AE".into(),
+        4 => "Creative program".into(),
+        5 => "Action program".into(),
+        6 => "Portrait mode".into(),
+        7 => "Landscape mode".into(),
+        8 => "Bulb".into(),
+        _ => return None,
+    })
+}
+
+fn flash(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        0x0 => "No flash".into(),
+        0x1 => "Fired".into(),
+        0x5 => "Fired, return not detected".into(),
+        0x7 => "Fired, return detected".into(),
+        0x8 => "Did not fire".into(),
+        0x9 => "Did not fire, return detected".into(),
+        0x18 => "Did not fire, return not detected".into(),
+        0x19 => "Did not fire".into(),
+        0x14 => "Fired, return not detected (external?)".into(),
+        _ => return None,
+    })
+}
+
+fn metering_mode(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        0 => "Unknown".into(),
+        1 => "Average".into(),
+        2 => "Center-weighted average".into(),
+        3 => "Spot".into(),
+        4 => "Multi-spot".into(),
+        5 => "Multi-segment".into(),
+        6 => "Partial".into(),
+        255 => "Other".into(),
+        _ => return None,
+    })
+}
+
+fn white_balance(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        0 => "Auto".into(),
+        1 => "Manual".into(),
+        _ => return None,
+    })
+}
+
+fn sensing_method(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        1 => "Undefined".into(),
+        2 => "One-chip color area".into(),
+        3 => "Two-chip color area".into(),
+        5 => "Three-chip color area".into(),
+        6 => "Color sequential area".into(),
+        7 => "Trilinear".into(),
+        8 => "Color sequential linear".into(),
+        _ => return None,
+    })
+}
+
+fn scene_capture_type(value: &Value) -> Option<String> {
+    Some(match to_f64(value)? as u32 {
+        0 => "Standard".into(),
+        1 => "Landscape".into(),
+        2 => "Portrait".into(),
+        3 => "Night scene".into(),
+        _ => return None,
+    })
+}
+
+/// GPS degrees/minutes/seconds rational triplet -> decimal degrees.
+fn deg_min_sec(value: &Value) -> Option<f64> {
+    let Value::Rational(items) = value else {
+        return None;
+    };
+    if items.len() < 3 {
+        return None;
+    }
+    let degrees = items[0].to_f64();
+    let minutes = items[1].to_f64();
+    let seconds = items[2].to_f64();
+    Some(degrees + minutes / 60.0 + seconds / 3600.0)
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}

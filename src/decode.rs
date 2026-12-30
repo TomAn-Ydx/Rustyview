@@ -1,0 +1,103 @@
+//! Image decoding: file on disk -> gpui [`RenderImage`].
+//!
+//! Decoding runs off the main thread through gpui's asset system
+//! ([`ImageAsset`]), which caches results per [`DecodeRequest`]. Animated GIFs
+//! keep all their frames; rotation and thumbnail downscaling are applied here
+//! because gpui has no transform support.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::{App, Asset, RenderImage};
+use image::{AnimationDecoder, Frame, ImageFormat as EncodedFormat, ImageReader, RgbaImage};
+use image::codecs::gif::GifDecoder;
+use image::imageops;
+
+/// Cap on animated frames we decode, so a pathological GIF can't eat all RAM.
+const MAX_ANIMATION_FRAMES: usize = 500;
+
+/// What to decode, used as the cache key of [`ImageAsset`].
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DecodeRequest {
+    pub path: PathBuf,
+    /// Clockwise rotation in degrees: one of 0, 90, 180, 270.
+    pub rotation: u16,
+    /// If set, the longest side is downscaled to at most this many pixels.
+    /// Used for sidebar thumbnails.
+    pub max_dimension: Option<u32>,
+}
+
+/// Decode an image from disk. Blocking; call from a background thread.
+pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
+    let reader = ImageReader::open(&request.path)?;
+    let frames = if reader.format() == Some(EncodedFormat::Gif) {
+        let file = std::io::BufReader::new(std::fs::File::open(&request.path)?);
+        let decoder = GifDecoder::new(file)?;
+        decoder
+            .into_frames()
+            .take(MAX_ANIMATION_FRAMES)
+            .collect::<image::ImageResult<Vec<_>>>()?
+    } else {
+        vec![Frame::new(reader.decode()?.to_rgba8())]
+    };
+
+    let frames: Vec<Frame> = frames
+        .into_iter()
+        .map(|frame| {
+            let delay = frame.delay();
+            let mut buffer = frame.into_buffer();
+            buffer = rotate(&buffer, request.rotation);
+            if let Some(max_dimension) = request.max_dimension {
+                buffer = downscale(buffer, max_dimension);
+            }
+            Frame::from_parts(buffer, 0, 0, delay)
+        })
+        .collect();
+
+    Ok(Arc::new(RenderImage::new(frames)))
+}
+
+fn rotate(image: &RgbaImage, degrees: u16) -> RgbaImage {
+    match degrees {
+        90 => imageops::rotate90(image),
+        180 => imageops::rotate180(image),
+        270 => imageops::rotate270(image),
+        _ => image.clone(),
+    }
+}
+
+fn downscale(image: RgbaImage, max_dimension: u32) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let longest = width.max(height);
+    if longest <= max_dimension {
+        return image;
+    }
+    let scale = max_dimension as f64 / longest as f64;
+    let width = ((width as f64) * scale).round().max(1.0) as u32;
+    let height = ((height as f64) * scale).round().max(1.0) as u32;
+    imageops::resize(&image, width, height, imageops::FilterType::Triangle)
+}
+
+/// gpui asset wrapper around [`decode`].
+///
+/// gpui runs `Asset::load` on its background executor and caches the result
+/// per [`DecodeRequest`], re-rendering any view that called `use_asset` once
+/// the image is ready. Full-size views and thumbnails share this asset type;
+/// they differ only in `max_dimension`.
+pub struct ImageAsset;
+
+impl Asset for ImageAsset {
+    type Source = DecodeRequest;
+    type Output = Result<Arc<RenderImage>, String>;
+
+    // Not `async fn`: the future must stay `Send`, and an async fn would
+    // capture the non-Send `&mut App` parameter.
+    #[allow(clippy::manual_async_fn)]
+    fn load(
+        source: Self::Source,
+        _cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move { decode(&source).map_err(|err| format!("{}: {err}", source.path.display())) }
+    }
+}

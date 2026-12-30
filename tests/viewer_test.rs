@@ -1,0 +1,148 @@
+//! Headless tests: key bindings, action dispatch and view state.
+
+use std::path::Path;
+
+use gpui::{AppContext, TestAppContext, px, size};
+use rustyview::viewer::{Viewer, Zoom};
+use rustyview::RustyviewApp;
+
+fn write_test_images(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let colors = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
+    for (index, color) in colors.iter().enumerate() {
+        let image = image::ImageBuffer::from_pixel(
+            8,
+            8,
+            image::Rgba([color[0], color[1], color[2], 255]),
+        );
+        let file = std::fs::File::create(dir.join(format!("image-{index}.png"))).unwrap();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::BufWriter::new(file), image::ImageFormat::Png)
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn opens_a_single_image_file(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rustyview-test-file-{}", std::process::id()));
+    write_test_images(&dir);
+
+    let app = RustyviewApp::default();
+    cx.update(|cx| app.register(cx));
+
+    let mut viewer: Option<gpui::Entity<Viewer>> = None;
+    let window = cx.open_window(size(px(800.0), px(600.0)), |_, cx| {
+        viewer = Some(cx.entity());
+        Viewer::new(Some(dir.join("image-2.png")), cx)
+    });
+    let viewer = viewer.unwrap();
+    app.set_root_view(viewer.clone());
+
+    // Opening a file selects it inside its containing folder.
+    assert_eq!(
+        cx.read_entity(&viewer, |viewer, _| {
+            viewer.current().map(|entry| entry.file_name.to_string())
+        }),
+        Some("image-2.png".to_string())
+    );
+    assert_eq!(
+        cx.read_entity(&viewer, |viewer, _| {
+            viewer.library_folder().map(|folder| folder.ends_with(&dir))
+        }),
+        Some(true)
+    );
+
+    // Navigation works relative to that selection.
+    cx.simulate_keystrokes(window.into(), "left");
+    assert_eq!(
+        cx.read_entity(&viewer, |viewer, _| {
+            viewer.current().map(|entry| entry.file_name.to_string())
+        }),
+        Some("image-1.png".to_string())
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn exif_fields_are_extracted() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/exif_sample.jpg");
+    let info = rustyview::exif::load_info(&fixture);
+    let field = |label: &str| {
+        info.fields
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, value)| value.clone())
+    };
+
+    assert_eq!(field("Camera make").as_deref(), Some("FixtureCam"));
+    assert_eq!(field("Camera model").as_deref(), Some("FC-1"));
+    assert_eq!(field("Exposure time").as_deref(), Some("1/125 s"));
+    assert_eq!(field("Aperture").as_deref(), Some("ƒ/2.8"));
+    assert_eq!(field("ISO").as_deref(), Some("100"));
+    assert_eq!(field("Focal length").as_deref(), Some("5 mm"));
+    assert!(info.fields.iter().any(|(label, _)| label == "Dimensions"));
+}
+
+#[gpui::test]
+fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rustyview-test-{}", std::process::id()));
+    write_test_images(&dir);
+
+    let app = RustyviewApp::default();
+    cx.update(|cx| app.register(cx));
+
+    let mut viewer: Option<gpui::Entity<Viewer>> = None;
+    let window = cx.open_window(size(px(1200.0), px(800.0)), |_, cx| {
+        viewer = Some(cx.entity());
+        Viewer::new(Some(dir.clone()), cx)
+    });
+    let viewer = viewer.unwrap();
+    app.set_root_view(viewer.clone());
+
+    let current_name = |cx: &mut TestAppContext| {
+        cx.read_entity(&viewer, |viewer, _| {
+            viewer.current().map(|entry| entry.file_name.to_string())
+        })
+    };
+
+    // The first image is selected on open.
+    assert_eq!(current_name(cx), Some("image-0.png".to_string()));
+
+    // Arrow-key navigation.
+    cx.simulate_keystrokes(window.into(), "right");
+    assert_eq!(current_name(cx), Some("image-1.png".to_string()));
+
+    cx.simulate_keystrokes(window.into(), "left left");
+    assert_eq!(current_name(cx), Some("image-0.png".to_string()));
+
+    // Navigation stops at the ends instead of wrapping.
+    cx.simulate_keystrokes(window.into(), "left");
+    assert_eq!(current_name(cx), Some("image-0.png".to_string()));
+
+    // Info panel toggle.
+    cx.simulate_keystrokes(window.into(), "i");
+    assert!(cx.read_entity(&viewer, |viewer, _| viewer.info_visible()));
+    cx.simulate_keystrokes(window.into(), "i");
+    assert!(!cx.read_entity(&viewer, |viewer, _| viewer.info_visible()));
+
+    // Zoom and rotation.
+    cx.simulate_keystrokes(window.into(), "=");
+    assert!(matches!(
+        cx.read_entity(&viewer, |viewer, _| viewer.zoom_mode()),
+        Zoom::Level(_)
+    ));
+
+    cx.simulate_keystrokes(window.into(), "r");
+    assert_eq!(cx.read_entity(&viewer, |viewer, _| viewer.rotation()), 90);
+
+    cx.simulate_keystrokes(window.into(), "shift-r");
+    assert_eq!(cx.read_entity(&viewer, |viewer, _| viewer.rotation()), 0);
+
+    // Selecting through the sidebar list.
+    cx.simulate_keystrokes(window.into(), "pagedown");
+    assert_eq!(current_name(cx), Some("image-1.png".to_string()));
+
+    std::fs::remove_dir_all(&dir).ok();
+}

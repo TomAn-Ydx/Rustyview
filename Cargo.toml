@@ -1,0 +1,36 @@
+[package]
+name = "rustyview"
+version = "0.1.0"
+edition = "2021"
+description = "A pure-Rust image viewer inspired by KDE's Gwenview, built on gpui"
+license = "MIT"
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", default-features = false, features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+    "ico",
+    "tga",
+    "pnm",
+    "hdr",
+    "qoi",
+    "ff",
+    "rayon",
+] }
+kamadak-exif = "0.6"
+rfd = "0.15"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+lto = "thin"
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
