@@ -179,6 +179,8 @@ pub struct Viewer {
     decode_generation: u64,
     /// The Save dropdown in the crop panel is open.
     save_menu_open: bool,
+    /// The "save changes?" confirmation is open over the crop editor.
+    crop_prompt: bool,
 }
 
 impl Viewer {
@@ -236,6 +238,7 @@ impl Viewer {
             crop_screen: None,
             decode_generation: 0,
             save_menu_open: false,
+            crop_prompt: false,
         };
         if let Some(path) = initial {
             this.open_path(path, cx);
@@ -503,7 +506,7 @@ impl Viewer {
     /// Open or close the crop editor for the current image.
     pub fn toggle_crop(&mut self, cx: &mut Context<Self>) {
         if self.crop.is_some() {
-            self.cancel_crop(cx);
+            self.request_exit_crop(cx);
             return;
         }
         let Some(entry) = self.current().cloned() else {
@@ -521,6 +524,7 @@ impl Viewer {
         self.crop = Some(CropState::new((w as f32, h as f32), 0, false, false));
         self.crop_drag = None;
         self.save_menu_open = false;
+        self.crop_prompt = false;
         // Keep the current zoom/pan: entering the editor should not move
         // the view under the user's hands.
         cx.notify();
@@ -531,8 +535,39 @@ impl Viewer {
         if self.crop.take().is_some() {
             self.crop_drag = None;
             self.save_menu_open = false;
+            self.crop_prompt = false;
             cx.notify();
         }
+    }
+
+    /// True when the working crop state differs from the untouched image.
+    fn crop_is_dirty(&self) -> bool {
+        match &self.crop {
+            Some(crop) => {
+                crop.rect != CropRect::full(crop.base)
+                    || crop.rotation != 0
+                    || crop.flip_h
+                    || crop.flip_v
+            }
+            None => false,
+        }
+    }
+
+    /// Cancel gesture (Esc, the panel's Cancel, the toolbar button): confirm
+    /// with the "save changes?" modal when there are unsaved edits, leave
+    /// silently otherwise. With the modal already open, it just closes.
+    pub fn request_exit_crop(&mut self, cx: &mut Context<Self>) {
+        if self.crop_prompt {
+            self.crop_prompt = false;
+            cx.notify();
+            return;
+        }
+        if self.crop.is_some() && self.crop_is_dirty() {
+            self.crop_prompt = true;
+            cx.notify();
+            return;
+        }
+        self.cancel_crop(cx);
     }
 
     pub fn crop_rotate(&mut self, cx: &mut Context<Self>, clockwise: bool) {
@@ -573,6 +608,7 @@ impl Viewer {
     /// Write the cropped, rotated, flipped image back over the original.
     pub fn save_crop(&mut self, cx: &mut Context<Self>) {
         self.save_menu_open = false;
+        self.crop_prompt = false;
         let Some(entry) = self.current().cloned() else {
             return;
         };
@@ -624,6 +660,7 @@ impl Viewer {
     /// Write the edit to a new file chosen with a save dialog.
     pub fn save_crop_as(&mut self, cx: &mut Context<Self>) {
         self.save_menu_open = false;
+        self.crop_prompt = false;
         let Some(entry) = self.current().cloned() else {
             return;
         };
@@ -1125,6 +1162,94 @@ impl Viewer {
                 let root = root.clone();
                 this.child(self.render_toast(&root, toast, theme))
             })
+            // The "save changes?" confirmation paints over everything while
+            // the user is about to leave crop mode with unsaved edits.
+            .when(self.crop_prompt, |this| {
+                this.child(self.render_crop_prompt(&root, theme))
+            })
+    }
+
+    /// The "save changes?" confirmation: save / discard / cancel.
+    fn render_crop_prompt(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        let root = root.clone();
+        let dismiss = {
+            let root = root.clone();
+            move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                root.update(cx, |viewer, _cx| viewer.crop_prompt = false);
+            }
+        };
+        div()
+            .id("rustyview-crop-prompt")
+            .absolute()
+            .inset_0()
+            .bg(rgb(theme.scrim).opacity(theme.scrim_opacity()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(dismiss)
+            .child(
+                div()
+                    .id("rustyview-crop-prompt-card")
+                    .w(px(360.0))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded(px(14.0))
+                    .bg(rgb(theme.card_bg))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_center()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .text_color(rgb(theme.text))
+                            .child("Save Changes?"),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_sm()
+                            .text_color(rgb(theme.text_muted))
+                            .child(
+                                "There are unsaved image editing changes. Closing without \
+                                 saving will permanently lose these modifications.",
+                            ),
+                    )
+                    .child(prompt_button(
+                        "Save",
+                        theme.hover,
+                        theme.text,
+                        {
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                            }
+                        },
+                    ))
+                    .child(prompt_button(
+                        "Discard",
+                        theme.danger_bg,
+                        theme.danger_text,
+                        {
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, cx| viewer.cancel_crop(cx));
+                            }
+                        },
+                    ))
+                    .child(prompt_button(
+                        "Cancel",
+                        theme.hover,
+                        theme.text,
+                        {
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, _cx| viewer.crop_prompt = false);
+                            }
+                        },
+                    )),
+            )
     }
 
     fn render_toolbar(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
@@ -1930,7 +2055,7 @@ impl Viewer {
                             .on_click({
                                 let root = root.clone();
                                 move |_: &ClickEvent, _window, cx| {
-                                    root.update(cx, |viewer, cx| viewer.cancel_crop(cx));
+                                    root.update(cx, |viewer, cx| viewer.request_exit_crop(cx));
                                 }
                             }),
                     )
@@ -2595,6 +2720,28 @@ fn panel_button(
         .hover(|style| style.bg(rgb(theme.hover)))
         .child(content)
         .on_click(move |_: &ClickEvent, _window, cx| on_click(&root, cx))
+}
+
+/// Full-width labelled button of the crop confirmation modal.
+fn prompt_button(
+    label: &'static str,
+    bg: u32,
+    text: u32,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("crop-prompt-{label}")))
+        .h(px(44.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .bg(rgb(bg))
+        .text_color(rgb(text))
+        .font_weight(gpui::FontWeight::BOLD)
+        .cursor_pointer()
+        .child(div().text_base().child(label))
+        .on_click(on_click)
 }
 
 /// Cursor shown while hovering or dragging a crop handle.

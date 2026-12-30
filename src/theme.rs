@@ -25,6 +25,9 @@ pub struct Theme {
     /// Accent used for the toast action button.
     pub accent: u32,
     pub accent_text: u32,
+    /// Destructive action (e.g. "Discard" in the crop confirmation).
+    pub danger_bg: u32,
+    pub danger_text: u32,
 
     pub divider: u32,
     pub scrim: u32,
@@ -46,6 +49,8 @@ impl Theme {
         text_faint: 0xb0b2b7,
         accent: 0x3d5a80,
         accent_text: 0xffffff,
+        danger_bg: 0xf7e0e0,
+        danger_text: 0xd0342c,
         divider: 0xe8e9eb,
         scrim: 0x000000,
     };
@@ -65,6 +70,8 @@ impl Theme {
         text_faint: 0x5a5a61,
         accent: 0x557799,
         accent_text: 0xffffff,
+        danger_bg: 0x45282c,
+        danger_text: 0xe06c75,
         divider: 0x3a3a41,
         scrim: 0x000000,
     };

@@ -94,7 +94,7 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, Fullscreen, toggle_fullscreen);
         forward_action!(&self.root_view, cx, ToggleSlideshow, toggle_slideshow);
         forward_action!(&self.root_view, cx, ToggleInfo, toggle_info);
-        forward_action!(&self.root_view, cx, CancelCrop, cancel_crop);
+        forward_action!(&self.root_view, cx, CancelCrop, request_exit_crop);
 
         cx.bind_keys([
             // Navigation.
