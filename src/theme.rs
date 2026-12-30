@@ -20,6 +20,8 @@ pub struct Theme {
 
     pub text: u32,
     pub text_muted: u32,
+    /// Faintest ink, for disabled controls.
+    pub text_faint: u32,
     /// Accent used for the toast action button.
     pub accent: u32,
     pub accent_text: u32,
@@ -41,6 +43,7 @@ impl Theme {
         active: 0xd9dadd,
         text: 0x1c1d1f,
         text_muted: 0x6e7076,
+        text_faint: 0xb0b2b7,
         accent: 0x3d5a80,
         accent_text: 0xffffff,
         divider: 0xe8e9eb,
@@ -59,6 +62,7 @@ impl Theme {
         active: 0x43434a,
         text: 0xe7e7ea,
         text_muted: 0x9c9ca4,
+        text_faint: 0x5a5a61,
         accent: 0x557799,
         accent_text: 0xffffff,
         divider: 0x3a3a41,

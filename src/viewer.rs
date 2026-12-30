@@ -1797,7 +1797,7 @@ fn icon_button(
         })
         .child(icon_svg(
             icon,
-            if disabled { theme.text_muted } else { theme.text },
+            if disabled { theme.text_faint } else { theme.text },
             icon_size,
         ))
         .when(!disabled, move |style| {
