@@ -12,18 +12,31 @@ pub const IMAGE_EXTENSIONS: &[&str] = &[
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            IMAGE_EXTENSIONS
-                .contains(&ext.to_ascii_lowercase().as_str())
-        })
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    let ext = ext.to_ascii_lowercase();
+    IMAGE_EXTENSIONS.contains(&ext.as_str())
+        || RAW_EXTENSIONS.contains(&ext.as_str())
 }
 
 pub fn is_svg(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+/// Camera RAW extensions, decoded by rawler (view only — nothing is ever
+/// written back to a RAW file).
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "cr2", "cr3", "crw", "nef", "nrw", "arw", "srw", "iiq", "raf", "rw2", "orf", "pef", "dng",
+    "mef", "mos", "mrw", "x3f", "erf", "kdc", "dcr",
+];
+
+pub fn is_raw(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| RAW_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 #[derive(Clone, Debug)]

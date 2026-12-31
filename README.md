@@ -37,16 +37,24 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   until Save) without zooming the view; `Esc` (or Cancel) leaves the
   editor — with unsaved edits a *Save Changes?* dialog offers Save /
   Discard / Cancel first
-- **Hamburger menu** — open, rotate, flip, copy to clipboard, move to trash
-  (with Undo toast), fullscreen, keyboard shortcuts and about (modal cards
-  over the viewer that block it until dismissed with Esc, the ✕ or a click
-  outside)
+- **Hamburger menu** — open, open with, rotate, flip, copy to clipboard,
+  move to trash (with Undo toast), fullscreen, keyboard shortcuts and about
+  (modal cards over the viewer that block it until dismissed with Esc, the
+  ✕ or a click outside)
+- **Open With** — submenu listing the applications associated with the
+  current image's MIME type, resolved in pure Rust from XDG `.desktop`
+  entries and `mimeapps.list` (user overrides, defaults, added/removed
+  associations), each with its icon from the desktop's icon theme; clicking
+  a row launches that app on the current file
 - **Light and dark themes** — toggle with the sun/moon button
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches
 - **Formats** — reads JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF,
-  ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI and SVG (static, rasterized with
-  resvg, system fonts included); crop-save writes JPEG, PNG, WebP,
+  ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, SVG (static, rasterized with
+  resvg, system fonts included) and camera RAW (CR2, CR3, NEF, NRW, ARW,
+  SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via rawler — shows the embedded
+  JPEG the camera stored, decoding the sensor data when none is; view
+  only, RAW files are never written); crop-save writes JPEG, PNG, WebP,
   BMP, TIFF, GIF (keeps the animation) and ICO (capped at 256×256)
 
 ## Keyboard shortcuts
@@ -110,6 +118,7 @@ instead.
 | `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
 | `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
 | `src/library.rs` | folder scan + sorted image list |
+| `src/open_with.rs` | XDG desktop entries, MIME associations, icon theme lookup and launching for the Open With submenu |
 | `src/exif.rs` | EXIF and file metadata for the info panel |
 | `src/theme.rs` | light/dark color palettes |
 | `src/settings.rs` | persisted preferences (`~/.config/rustyview/settings.json`) |
@@ -129,3 +138,7 @@ instead.
 ## License
 
 MIT
+
+Third-party dependencies keep their own licenses — notably `rawler`
+(camera RAW decoding) is LGPL-2.1, which only matters if rustyview is
+ever distributed.

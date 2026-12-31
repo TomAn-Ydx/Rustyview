@@ -132,6 +132,10 @@ pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
 
 /// The decoded frames as stored on disk, before any request transforms.
 fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
+    if crate::library::is_raw(path) {
+        let image = raw_display(path)?;
+        return Ok(vec![Frame::new(image.to_rgba8())]);
+    }
     if crate::library::is_svg(path) {
         return Ok(vec![Frame::new(render_svg(path)?)]);
     }
@@ -147,6 +151,51 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     } else {
         Ok(vec![Frame::new(reader.decode()?.to_rgba8())])
     }
+}
+
+fn default_raw_params() -> rawler::decoders::RawDecodeParams {
+    rawler::decoders::RawDecodeParams::default()
+}
+
+/// The embedded JPEG of a RAW file — the camera's own rendering, without
+/// touching the sensor data. `Ok(None)` when the format stores none;
+/// `Err` when the camera stored one but it could not be extracted.
+/// Cheap: only JPEG extraction, no demosaicing.
+fn raw_preview(path: &Path) -> anyhow::Result<Option<image::DynamicImage>> {
+    let rawfile = rawler::rawsource::RawSource::new(path)?;
+    let decoder = rawler::get_decoder(&rawfile)?;
+    decoder
+        .preview_image(&rawfile, &default_raw_params())
+        .map_err(Into::into)
+}
+
+/// The image to display for a RAW file: the embedded JPEG when the camera
+/// stored an intact one, otherwise the full sensor decode. A broken
+/// embedded JPEG is not fatal — the sensor data is tried first, and only
+/// when that fails too is an error reported (naming both failures).
+fn raw_display(path: &Path) -> anyhow::Result<image::DynamicImage> {
+    match raw_preview(path) {
+        Ok(Some(preview)) => Ok(preview),
+        Ok(None) => {
+            rawler::analyze::extract_full_pixels(path, &default_raw_params()).map_err(Into::into)
+        }
+        Err(preview_err) => rawler::analyze::extract_full_pixels(path, &default_raw_params())
+            .map_err(|full_err| {
+                preview_err.context(format!(
+                    "the embedded JPEG is damaged and the full decode failed as well: {full_err}"
+                ))
+            }),
+    }
+}
+
+/// Sensor dimensions of a RAW file from its container header alone (no
+/// decompression) — the `image` crate cannot read RAW headers, so the
+/// sidebar would otherwise show no size until the image is decoded.
+pub fn raw_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
+    let rawfile = rawler::rawsource::RawSource::new(path)?;
+    let decoder = rawler::get_decoder(&rawfile)?;
+    let image = decoder.raw_image(&rawfile, &default_raw_params(), true)?;
+    Ok((image.width as u32, image.height as u32))
 }
 
 /// Rasterize an SVG file with resvg onto a white background. The rendered
@@ -188,6 +237,72 @@ fn render_svg(path: &Path) -> anyhow::Result<RgbaImage> {
         .context("SVG rasterization failed")
 }
 
+/// Decode an application icon file (SVG or raster) for the Open With menu.
+/// SVG icons are rasterized onto a transparent canvas `size` px on the
+/// longest side; raster icons keep their own size. Unlike [`render_svg`],
+/// transparency is preserved: tiny_skia writes premultiplied RGBA, which is
+/// un-premultiplied and byte-swapped to the straight-alpha BGRA layout
+/// gpui's own static-image decoder produces.
+pub fn render_app_icon(path: &Path, size: u32) -> Option<Arc<RenderImage>> {
+    let data = std::fs::read(path).ok()?;
+    let is_svg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    let mut buffer: RgbaImage = if is_svg {
+        rasterize_icon_svg(&data, size)?
+    } else {
+        let icon = image::load_from_memory(&data).ok()?;
+        // Keep big bitmap icons from eating GPU memory for a 24 px row.
+        let icon = if icon.width().max(icon.height()) > size {
+            icon.thumbnail(size, size)
+        } else {
+            icon
+        };
+        icon.to_rgba8()
+    };
+    for pixel in buffer.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
+/// Rasterize an SVG icon onto a transparent canvas whose longest side is
+/// `size`. tiny_skia produces premultiplied RGBA; un-premultiply it to
+/// straight alpha before handing it to gpui.
+fn rasterize_icon_svg(data: &[u8], size: u32) -> Option<RgbaImage> {
+    let options = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: Default::default(),
+        font: &*SVG_FONTS,
+    };
+    let tree = resvg::usvg::Tree::from_data(data, &options, &resolvers).ok()?;
+    let svg_size = tree.size();
+    let longest = svg_size.width().max(svg_size.height());
+    if !longest.is_finite() || longest <= 0.0 {
+        return None;
+    }
+    let scale = size as f32 / longest;
+    let width = (svg_size.width() * scale).round().max(1.0) as u32;
+    let height = (svg_size.height() * scale).round().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let mut bytes = pixmap.take();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(width, height, bytes)
+}
+
 fn rotate(image: &RgbaImage, degrees: u16) -> RgbaImage {
     match degrees {
         90 => imageops::rotate90(image),
@@ -212,7 +327,10 @@ fn downscale(image: RgbaImage, max_dimension: u32) -> RgbaImage {
 /// Decode the first frame with rotation/flip applied, at full resolution.
 /// Used for clipboard export, where thumbnails and caching do not matter.
 pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
-    let mut buffer = if crate::library::is_svg(&request.path) {
+    let mut buffer = if crate::library::is_raw(&request.path) {
+        // Same as the viewer: embedded JPEG when intact, else sensor decode.
+        raw_display(&request.path)?.to_rgba8()
+    } else if crate::library::is_svg(&request.path) {
         render_svg(&request.path)?
     } else {
         ImageReader::open(&request.path)?.decode()?.to_rgba8()
@@ -433,6 +551,69 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// RAW extensions route to rawler; garbage input must fail cleanly
+    /// instead of panicking or misdecoding.
+    #[test]
+    fn raw_routing_rejects_garbage() {
+        let dir = std::env::temp_dir().join(format!("rustyview-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cr2 = dir.join("fake.cr2");
+        std::fs::write(&cr2, b"not a real camera raw").unwrap();
+        let result = decode(&DecodeRequest {
+            path: cr2.clone(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        });
+        assert!(result.is_err(), "a fake RAW should fail");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// End-to-end check against a real camera RAW file. Point
+    /// `RUSTYVIEW_RAW_SAMPLE` at one (e.g. a sample from rawdb.dnglab.org);
+    /// ignored by default like the benchmark above. Run with
+    /// `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn raw_sample_end_to_end() {
+        let Some(path) = std::env::var_os("RUSTYVIEW_RAW_SAMPLE") else {
+            eprintln!("set RUSTYVIEW_RAW_SAMPLE to a RAW file to run this");
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+
+        // Header-only dimensions (what the sidebar backfill uses).
+        let (w, h) = super::raw_dimensions(&path).unwrap();
+        assert!(w > 100 && h > 100, "implausible sensor size {w}x{h}");
+        println!("sensor: {w}x{h}");
+
+        // The display path (embedded JPEG when present, else full decode)
+        // must keep the sensor's aspect ratio (orientation may swap them).
+        let request = DecodeRequest {
+            path: path.clone(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        };
+        let start = std::time::Instant::now();
+        let decoded = decode(&request).unwrap();
+        println!("decode in {:?}", start.elapsed());
+        let size = decoded.size(0);
+        let (dw, dh) = (size.width.0, size.height.0);
+        println!("decoded: {dw}x{dh}");
+        // Compare aspect ratios orientation-agnostically (both ≥ 1).
+        let ratio = (dw as f64 / dh as f64).max(dh as f64 / dw as f64);
+        let sensor = (w as f64 / h as f64).max(h as f64 / w as f64);
+        assert!(
+            (ratio - sensor).abs() < 0.05,
+            "decoded aspect {ratio} vs sensor {sensor}"
+        );
+    }
+
     /// An SVG with a tiny intrinsic size renders upscaled to the minimum
     /// band, solid red on white, in gpui's BGRA layout.
     #[test]
@@ -491,6 +672,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(buffer.dimensions(), (4096, 2048));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// App icons keep transparency and land in BGRA: an SVG covering the
+    /// left half at size 16 leaves the right half fully transparent.
+    #[test]
+    fn app_icon_keeps_alpha_in_bgra() {
+        let dir = std::env::temp_dir().join(format!("rustyview-appicon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("half.svg");
+        std::fs::write(
+            &file,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">\
+             <rect width=\"8\" height=\"16\" fill=\"#ff0000\"/></svg>",
+        )
+        .unwrap();
+        let icon = super::render_app_icon(&file, 16).unwrap();
+        let size = icon.size(0);
+        assert_eq!((size.width.0, size.height.0), (16, 16));
+        let bytes = icon.as_bytes(0).unwrap();
+        assert_eq!(&bytes[..4], &[0, 0, 255, 255], "left pixel is opaque red BGRA");
+        let right = 15 * 4;
+        assert_eq!(&bytes[right..right + 4], &[0, 0, 0, 0], "right half is transparent");
+
+        // A raster icon keeps its pixels (straight alpha, swapped to BGRA).
+        let png_path = dir.join("part.png");
+        let png = image::ImageBuffer::from_pixel(4, 4, image::Rgba([255u8, 128, 0, 128]));
+        image::DynamicImage::ImageRgba8(png)
+            .write_to(&mut std::fs::File::create(&png_path).unwrap(), image::ImageFormat::Png)
+            .unwrap();
+        let icon = super::render_app_icon(&png_path, 64).unwrap();
+        let bytes = icon.as_bytes(0).unwrap();
+        assert_eq!(&bytes[..4], &[0, 128, 255, 128]);
 
         std::fs::remove_dir_all(&dir).ok();
     }

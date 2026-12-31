@@ -20,6 +20,7 @@ use crate::decode::{self, DecodeRequest};
 use crate::exif::{self, ImageInfo};
 use crate::icons;
 use crate::library::{self, ImageEntry, Library};
+use crate::open_with;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::trash::{self, TrashRecord};
@@ -30,6 +31,12 @@ const PILL_BUTTON: f32 = 36.0;
 const TOOLBAR_ICON: f32 = 18.0;
 const PILL_ICON: f32 = 16.0;
 const MENU_ICON: f32 = 16.0;
+/// Size app icons are rasterized to for the Open With menu.
+const OPEN_WITH_ICON_PX: u32 = 64;
+/// Width of the Open With submenu panel.
+const OPEN_WITH_WIDTH: f32 = 240.0;
+/// Width of the hamburger menu panel (the submenu sits just left of it).
+const MENU_WIDTH: f32 = 250.0;
 const TITLE_MAX_CHARS: usize = 48;
 const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
 const TOAST_LINGER: Duration = Duration::from_secs(5);
@@ -152,6 +159,15 @@ pub struct Viewer {
 
     dark: bool,
     menu_open: bool,
+    /// The Open With submenu is expanded beside the hamburger menu.
+    open_with_open: bool,
+    /// Applications shown in the Open With submenu, with rasterized icons.
+    open_with_apps: Vec<OpenWithApp>,
+    /// MIME type the cached `open_with_apps` list belongs to.
+    open_with_mime: Option<String>,
+    /// MIME type currently being scanned for applications.
+    open_with_loading: Option<String>,
+    open_with_task: Option<Task<()>>,
     zoom_menu_open: bool,
     /// gpui-kit slider state driving the zoom pill expansion.
     zoom_slider: Entity<SliderState>,
@@ -209,6 +225,13 @@ struct AppliedEdit {
     buffer: RgbaImage,
 }
 
+/// One row of the Open With submenu: the desktop entry and its rasterized
+/// icon, when the icon theme lookup found one.
+struct OpenWithApp {
+    entry: open_with::AppEntry,
+    icon: Option<Arc<gpui::RenderImage>>,
+}
+
 impl Viewer {
     pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
@@ -249,6 +272,11 @@ impl Viewer {
             pending_selection: None,
             dark: settings.dark,
             menu_open: false,
+            open_with_open: false,
+            open_with_apps: Vec::new(),
+            open_with_mime: None,
+            open_with_loading: None,
+            open_with_task: None,
             zoom_menu_open: false,
             zoom_slider,
             zoom_slider_sub,
@@ -415,6 +443,13 @@ impl Viewer {
         self.zoom = self.default_zoom();
         self.pan = gpui::Point::default();
         self.load_info(cx);
+        // Keep an open Open With submenu in sync with the new file's type.
+        if self.open_with_open {
+            match self.open_with_target() {
+                Some((path, mime)) => self.ensure_open_with(path, mime, cx),
+                None => self.open_with_open = false,
+            }
+        }
         cx.notify();
     }
 
@@ -894,6 +929,7 @@ impl Viewer {
 
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
         self.menu_open = !self.menu_open;
+        self.open_with_open = false;
         self.zoom_menu_open = false;
         self.zoom_slider_open = false;
         self.animate_zoom_slider(cx);
@@ -903,6 +939,7 @@ impl Viewer {
     fn toggle_zoom_menu(&mut self, cx: &mut Context<Self>) {
         self.zoom_menu_open = !self.zoom_menu_open;
         self.menu_open = false;
+        self.open_with_open = false;
         self.zoom_slider_open = false;
         self.animate_zoom_slider(cx);
         cx.notify();
@@ -912,6 +949,7 @@ impl Viewer {
     fn toggle_zoom_slider(&mut self, cx: &mut Context<Self>) {
         self.zoom_slider_open = !self.zoom_slider_open;
         self.menu_open = false;
+        self.open_with_open = false;
         self.zoom_menu_open = false;
         self.animate_zoom_slider(cx);
         cx.notify();
@@ -920,6 +958,7 @@ impl Viewer {
     fn close_popovers(&mut self, cx: &mut Context<Self>) {
         if self.menu_open || self.zoom_menu_open || self.zoom_slider_open {
             self.menu_open = false;
+            self.open_with_open = false;
             self.zoom_menu_open = false;
             self.zoom_slider_open = false;
             self.animate_zoom_slider(cx);
@@ -1169,11 +1208,13 @@ impl Viewer {
 
     /// Dispatch a hamburger-menu entry.
     fn menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
+        if !matches!(action, MenuAction::OpenWith) {
+            self.menu_open = false;
+            self.open_with_open = false;
+        }
         match action {
             MenuAction::Open => self.open_folder_dialog(cx),
-            MenuAction::OpenWith => {
-                self.show_toast("Open With… is not implemented yet".into(), None, cx);
-            }
+            MenuAction::OpenWith => self.open_with_submenu(cx),
             MenuAction::RotateLeft => self.rotate_counter_clockwise(cx),
             MenuAction::RotateRight => self.rotate_clockwise(cx),
             MenuAction::Flip => self.toggle_flip(cx),
@@ -1184,6 +1225,107 @@ impl Viewer {
             MenuAction::Fullscreen => {}
         }
         cx.notify();
+    }
+
+    /// Path and MIME type of the current image, when its type is known.
+    fn open_with_target(&self) -> Option<(PathBuf, &'static str)> {
+        let path = self.current()?.path.clone();
+        let mime = open_with::mime_type_for(&path)?;
+        Some((path, mime))
+    }
+
+    /// MIME type of the image currently on screen.
+    fn open_with_current_mime(&self) -> Option<&'static str> {
+        let path = &self.current()?.path;
+        open_with::mime_type_for(path)
+    }
+
+    /// Clicking "Open With…" expands the submenu and starts loading the
+    /// applications for the current image's type.
+    fn open_with_submenu(&mut self, cx: &mut Context<Self>) {
+        let Some((path, mime)) = self.open_with_target() else {
+            self.open_with_open = false;
+            self.show_toast(
+                "No applications found for this file type".into(),
+                None,
+                cx,
+            );
+            return;
+        };
+        self.open_with_open = true;
+        self.ensure_open_with(path, mime, cx);
+    }
+
+    /// Load the applications and icons for `mime` in the background unless
+    /// that list is already cached or being scanned.
+    fn ensure_open_with(
+        &mut self,
+        path: PathBuf,
+        mime: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_with_mime.as_deref() == Some(mime)
+            || self.open_with_loading.as_deref() == Some(mime)
+        {
+            return;
+        }
+        self.open_with_loading = Some(mime.to_string());
+        self.open_with_task = Some(cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let apps = cx
+                .background_executor()
+                .spawn(async move {
+                    open_with::apps_for_path(&path)
+                        .into_iter()
+                        .map(|entry| {
+                            let icon = entry
+                                .icon_file
+                                .as_deref()
+                                .and_then(|icon_path| {
+                                    decode::render_app_icon(icon_path, OPEN_WITH_ICON_PX)
+                                });
+                            OpenWithApp { entry, icon }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.open_with_loading.as_deref() != Some(mime) {
+                    return;
+                }
+                viewer.open_with_loading = None;
+                viewer.open_with_task = None;
+                if viewer.open_with_current_mime() == Some(mime) {
+                    viewer.open_with_mime = Some(mime.to_string());
+                    viewer.open_with_apps = apps;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Open the current image with the application at `index` in the
+    /// Open With list.
+    fn launch_with(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.current().map(|entry| entry.path.clone()) else {
+            return;
+        };
+        let current_mime = open_with::mime_type_for(&path);
+        if self.open_with_mime.as_deref() != current_mime {
+            return;
+        }
+        let Some(entry) = self.open_with_apps.get(index).map(|app| app.entry.clone()) else {
+            return;
+        };
+        self.menu_open = false;
+        self.open_with_open = false;
+        match open_with::launch(&entry, &path) {
+            Ok(()) => cx.notify(),
+            Err(err) => {
+                log::error!("open with {} failed: {err}", entry.id);
+                self.show_toast(format!("Could not open {}: {err}", entry.name).into(), None, cx);
+            }
+        }
     }
 
     fn show_toast(&mut self, message: SharedString, undo: Option<Undo>, cx: &mut Context<Self>) {
@@ -1213,9 +1355,30 @@ impl Viewer {
         self.info_task = Some(cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let info = cx
                 .background_executor()
-                .spawn(async move { exif::load_info(&path) })
+                .spawn({
+                    let path = path.clone();
+                    async move { exif::load_info(&path) }
+                })
                 .await;
+            // RAW containers are invisible to the image-crate scanner, so
+            // grab the sensor dimensions from the raw header instead.
+            let dims = if library::is_raw(&path) {
+                cx.background_executor()
+                    .spawn(async move { decode::raw_dimensions(&path).ok() })
+                    .await
+            } else {
+                None
+            };
             let _ = this.update(cx, |this, cx| {
+                if let Some((w, h)) = dims {
+                    if let Some(entry) = this
+                        .library
+                        .as_mut()
+                        .and_then(|library| library.entries.get_mut(this.index))
+                    {
+                        entry.dimensions.get_or_insert((w, h));
+                    }
+                }
                 this.info = Some(Arc::new(info));
                 cx.notify();
             });
@@ -1285,6 +1448,10 @@ impl Viewer {
                     .when(self.menu_open, |this| {
                         let root = root.clone();
                         this.child(self.render_menu(&root, theme))
+                    })
+                    .when(self.menu_open && self.open_with_open, |this| {
+                        let root = root.clone();
+                        this.child(self.render_open_with_menu(&root, theme))
                     })
                     .when(self.save_menu_open, |this| {
                         this.child(self.render_save_menu(&root, theme))
@@ -1921,7 +2088,7 @@ impl Viewer {
             .absolute()
             .top(px(4.0))
             .right(px(8.0))
-            .w(px(250.0))
+            .w(px(MENU_WIDTH))
             .flex()
             .flex_col()
             .gap_0p5()
@@ -1931,6 +2098,10 @@ impl Viewer {
             .border_1()
             .border_color(rgb(theme.card_border))
             .shadow_lg()
+            // Keep clicks on the panel from falling through to the
+            // click-away scrim underneath, which would close the menu
+            // again before the submenu can appear.
+            .occlude()
             .child(menu_item(
                 root,
                 theme,
@@ -2016,6 +2187,76 @@ impl Viewer {
             ))
     }
 
+    /// The Open With submenu: a panel left of the hamburger menu listing
+    /// the associated applications (icon + name), scrollable when long.
+    fn render_open_with_menu(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        let target = self.open_with_target();
+        let mime = target.as_ref().map(|(_, mime)| *mime);
+        let ready = mime.is_some() && self.open_with_mime.as_deref() == mime;
+        let loading = mime.is_some() && self.open_with_loading.as_deref() == mime;
+        let max_height = (self.canvas_size.height.as_f32() - 12.0).clamp(100.0, 420.0);
+
+        let status = |text: &'static str, theme: &Theme| {
+            div()
+                .px_2()
+                .py_2()
+                .text_sm()
+                .text_color(rgb(theme.text_muted))
+                .child(text)
+        };
+
+        div()
+            .id("rustyview-open-with-menu")
+            .absolute()
+            .top(px(4.0))
+            .right(px(8.0 + MENU_WIDTH + 6.0))
+            .w(px(OPEN_WITH_WIDTH))
+            .max_h(px(max_height))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .p_1()
+            .gap_0p5()
+            .rounded_xl()
+            .bg(rgb(theme.menu_bg))
+            .border_1()
+            .border_color(rgb(theme.card_border))
+            .shadow_lg()
+            .occlude()
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(theme.text_muted))
+                    .child("OPEN WITH"),
+            )
+            .child(
+                div()
+                    .id("rustyview-open-with-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .overflow_y_scroll()
+                    .when(loading, |this| {
+                        this.child(status("Looking for applications…", theme))
+                    })
+                    .when(ready && !loading, |this| {
+                        if self.open_with_apps.is_empty() {
+                            this.child(status("No applications found", theme))
+                        } else {
+                            this.children(
+                                self.open_with_apps
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, app)| open_with_row(root, theme, index, app)),
+                            )
+                        }
+                    }),
+            )
+    }
+
     fn render_toast(
         &self,
         root: &Entity<Viewer>,
@@ -2084,7 +2325,9 @@ impl Viewer {
         };
         // The file is decoded exactly once, untransformed; rotation and
         // flips are applied to those pixels in memory afterwards, so
-        // rotate/flip edits never re-read the file from disk.
+        // rotate/flip edits never re-read the file from disk. RAW files
+        // take their embedded JPEG when the camera stored one, otherwise
+        // the full sensor decode (both handled inside `decode`).
         let request = DecodeRequest {
             path: entry.path.clone(),
             rotation: 0,
@@ -3116,6 +3359,61 @@ fn menu_row(
 
 fn menu_divider(theme: &Theme) -> impl IntoElement {
     div().h(px(1.0)).bg(rgb(theme.divider)).mx_1().my_0p5()
+}
+
+/// One application row in the Open With submenu: icon (or a generic
+/// fallback) plus the application name, launching it on click.
+fn open_with_row(
+    root: &Entity<Viewer>,
+    theme: &Theme,
+    index: usize,
+    app: &OpenWithApp,
+) -> impl IntoElement {
+    let root = root.clone();
+    div()
+        .id(SharedString::from(format!(
+            "rustyview-open-with-{index}-{}",
+            app.entry.id
+        )))
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.menu_hover)))
+        .child(
+            div()
+                .w(px(24.0))
+                .h(px(24.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(app.icon.as_ref(), |this, icon| {
+                    this.child(
+                        img(icon.clone())
+                            .object_fit(ObjectFit::Contain)
+                            .w(px(24.0))
+                            .h(px(24.0)),
+                    )
+                })
+                .when(app.icon.is_none(), |this| {
+                    this.child(icon_svg("app-window", theme.text_muted, 20.0))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .truncate()
+                .text_sm()
+                .child(app.entry.name.clone()),
+        )
+        .on_click(move |_: &ClickEvent, _window, cx| {
+            root.update(cx, |viewer, cx| viewer.launch_with(index, cx));
+        })
 }
 
 fn info_card(theme: &Theme) -> gpui::Div {
