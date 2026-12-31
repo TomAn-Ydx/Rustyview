@@ -4,6 +4,7 @@
 //! and metadata handling is done with pure-Rust crates (`image`,
 //! `kamadak-exif`).
 
+pub mod cache;
 pub mod crop;
 pub mod decode;
 pub mod exif;

@@ -55,6 +55,12 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 - **Light and dark themes** — toggle with the sun/moon button
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches
+- **Disk decode cache** — decoded images are cached under
+  `~/.cache/rustyview/`, so revisiting a folder or relaunching the viewer
+  loads pixels straight off disk instead of decoding again — the biggest
+  win on slow sources like camera RAW. Entries are keyed by file identity
+  (path + mtime + size), the cache is capped at 1 GiB with oldest-first
+  eviction, and any hiccup falls through to a plain decode
 - **Formats** — reads JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF,
   ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, SVG (static, rasterized with
   resvg, system fonts included) and camera RAW (CR2, CR3, NEF, NRW, ARW,
@@ -123,6 +129,7 @@ instead.
 | `src/lib.rs` | app wiring: actions, key bindings, window |
 | `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
 | `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
+| `src/cache.rs` | on-disk cache of decoded frames (`~/.cache/rustyview/`), keyed by file identity, size-capped with oldest-first eviction |
 | `src/library.rs` | folder scan + sorted image list |
 | `src/open_with.rs` | XDG desktop entries, MIME associations, icon theme lookup and launching for the Open With submenu |
 | `src/exif.rs` | EXIF and file metadata for the info panel |
@@ -134,7 +141,6 @@ instead.
 ## Roadmap (viewer and editing features not yet implemented)
 
 - AVIF / JPEG-XL decoding, animated WebP
-- On-disk thumbnail cache (thumbnails are re-decoded per session)
 - Editing: set as wallpaper
 
 ## License

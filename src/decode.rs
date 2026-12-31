@@ -101,7 +101,7 @@ pub struct DecodeRequest {
 
 /// Decode an image from disk. Blocking; call from a background thread.
 pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
-    let frames = base_frames(&request.path)?;
+    let frames = base_frames_cached(&request.path)?;
 
     let frames: Vec<Frame> = frames
         .into_iter()
@@ -155,6 +155,30 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
         // one in an EXIF tag; honour it so the picture displays upright.
         Ok(vec![Frame::new(orient_buffer(path, format, image))])
     }
+}
+
+/// [`base_frames`], backed by the on-disk cache in [`crate::cache`]. A second
+/// visit to the same file (or a reopen in a later session) loads the decoded
+/// pixels straight off disk instead of decoding again — the saving is largest
+/// for slow sources such as camera RAW. SVGs are deliberately not cached: their
+/// raster depends on the system font database, which can change underneath a
+/// persistent cache, and rendering one is cheap anyway. Any cache hiccup falls
+/// through to a plain decode.
+fn base_frames_cached(path: &Path) -> anyhow::Result<Vec<Frame>> {
+    if crate::library::is_svg(path) {
+        return base_frames(path);
+    }
+    let meta = std::fs::metadata(path).ok();
+    let (mtime, size) = match &meta {
+        Some(meta) => (meta.modified().ok(), meta.len()),
+        None => (None, 0),
+    };
+    if let Some(frames) = crate::cache::load(path, mtime, size) {
+        return Ok(frames);
+    }
+    let frames = base_frames(path)?;
+    crate::cache::store(path, mtime, size, &frames);
+    Ok(frames)
 }
 
 fn default_raw_params() -> rawler::decoders::RawDecodeParams {
@@ -623,6 +647,44 @@ mod tests {
             &[0, 0, 255, 255],
             "red pixel should be stored BGRA"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The decode path stores decoded frames in the on-disk cache under the
+    /// file's identity, so a later visit (or a reopen in a new session) can
+    /// skip decoding entirely.
+    #[test]
+    fn decode_populates_disk_cache() {
+        let dir = std::env::temp_dir().join(format!("rustyview-decode-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cached.png");
+        let image = image::ImageBuffer::from_pixel(1, 1, image::Rgba([0, 128, 255, 255]));
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .unwrap();
+
+        let request = DecodeRequest {
+            path: file.clone(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        };
+        assert!(decode(&request).is_ok());
+
+        // The decode was stored under the file's identity...
+        let meta = std::fs::metadata(&file).unwrap();
+        let cached = crate::cache::load(&file, meta.modified().ok(), meta.len())
+            .expect("decode should populate the disk cache");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].buffer().dimensions(), (1, 1));
+
+        // ...and a second decode (served from the cache) yields the same
+        // pixels, BGRA as usual.
+        let again = decode(&request).unwrap();
+        assert_eq!(again.as_bytes(0).unwrap(), &[255, 128, 0, 255]);
 
         std::fs::remove_dir_all(&dir).ok();
     }
