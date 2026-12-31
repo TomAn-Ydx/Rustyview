@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gpui::{AppContext, TestAppContext, px, size};
+use gpui::{px, size, AppContext, TestAppContext};
 use rustyview::viewer::{Viewer, Zoom};
 use rustyview::RustyviewApp;
 
@@ -10,11 +10,8 @@ fn write_test_images(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     let colors = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
     for (index, color) in colors.iter().enumerate() {
-        let image = image::ImageBuffer::from_pixel(
-            8,
-            8,
-            image::Rgba([color[0], color[1], color[2], 255]),
-        );
+        let image =
+            image::ImageBuffer::from_pixel(8, 8, image::Rgba([color[0], color[1], color[2], 255]));
         let file = std::fs::File::create(dir.join(format!("image-{index}.png"))).unwrap();
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut std::io::BufWriter::new(file), image::ImageFormat::Png)
@@ -78,8 +75,8 @@ fn opens_a_single_image_file(cx: &mut TestAppContext) {
 
 #[test]
 fn exif_fields_are_extracted() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/exif_sample.jpg");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exif_sample.jpg");
     let info = rustyview::exif::load_info(&fixture);
     let field = |label: &str| {
         info.exif_fields
@@ -103,7 +100,9 @@ fn exif_fields_are_extracted() {
 #[test]
 fn exif_rows_are_unique_per_format() {
     let fixture = |name: &str| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
     };
 
     for name in ["jpg", "png", "webp"] {
@@ -146,7 +145,9 @@ fn exif_rows_are_unique_per_format() {
 #[test]
 fn dpi_and_transparency_detected() {
     let fixture = |name: &str| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
     };
 
     // The PNG fixture records 300 dpi (inch unit) and has transparent pixels.
@@ -170,7 +171,10 @@ fn trash_move_and_restore_round_trip() {
     std::fs::write(&file, b"pixels").unwrap();
 
     let record = rustyview::trash::move_to_trash(&file).unwrap();
-    assert!(!file.exists(), "file should be gone from its original place");
+    assert!(
+        !file.exists(),
+        "file should be gone from its original place"
+    );
     assert!(record.trashed.exists(), "file should live in the trash");
     assert!(record.info_file.exists(), "trashinfo sidecar should exist");
 
@@ -208,7 +212,10 @@ fn keyboard_navigation_and_panels(cx: &mut TestAppContext) {
     let (info_at_start, dark_at_start) = cx.read_entity(&viewer, |viewer, _| {
         (viewer.info_visible(), viewer.dark_theme())
     });
-    assert!(info_at_start, "show_info should be restored from the settings file");
+    assert!(
+        info_at_start,
+        "show_info should be restored from the settings file"
+    );
     assert!(
         !dark_at_start,
         "theme should be restored from the settings file"

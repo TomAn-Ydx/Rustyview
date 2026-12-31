@@ -153,14 +153,15 @@ mod tests {
     fn gdbus_args_shape() {
         let args = gdbus_args("file:///tmp/a.png", 0);
         assert_eq!(args[0], "call");
-        assert!(args.windows(2).any(|w| w == ["--dest", "org.kde.plasmashell"]));
-        assert!(args.windows(2).any(|w| w == ["--object-path", "/PlasmaShell"]));
-        assert!(args.windows(2).any(|w| {
-            w == [
-                "--method",
-                "org.kde.PlasmaShell.setWallpaper",
-            ]
-        }));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--dest", "org.kde.plasmashell"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--object-path", "/PlasmaShell"]));
+        assert!(args
+            .windows(2)
+            .any(|w| { w == ["--method", "org.kde.PlasmaShell.setWallpaper",] }));
         assert!(args.contains(&"'org.kde.image'".to_string()));
         assert!(args.contains(&"{'Image': <'file:///tmp/a.png'>}".to_string()));
         assert!(args.contains(&"uint32 0".to_string()));
@@ -175,6 +176,9 @@ mod tests {
         assert!(uri.contains('\''), "expected a literal quote in {uri}");
         let args = gdbus_args(&uri, 0);
         let dict = args.iter().find(|arg| arg.starts_with("{'Image'")).unwrap();
-        assert_eq!(dict, &format!("{{'Image': <'{}'>}}", r"file:///tmp/it\'s.png"));
+        assert_eq!(
+            dict,
+            &format!("{{'Image': <'{}'>}}", r"file:///tmp/it\'s.png")
+        );
     }
 }

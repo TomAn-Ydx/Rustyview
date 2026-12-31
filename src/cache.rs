@@ -24,9 +24,9 @@
 use std::collections::HashMap;
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{Delay, Frame, RgbaImage};
@@ -109,7 +109,12 @@ pub fn load(path: &Path, mtime: Option<SystemTime>, size: u64) -> Option<Vec<Fra
 }
 
 /// [`load`] against an explicit cache directory.
-pub fn load_in(dir: &Path, path: &Path, mtime: Option<SystemTime>, size: u64) -> Option<Vec<Frame>> {
+pub fn load_in(
+    dir: &Path,
+    path: &Path,
+    mtime: Option<SystemTime>,
+    size: u64,
+) -> Option<Vec<Frame>> {
     let file = cache_path_in(dir, path, mtime, size)?;
     let data = std::fs::read(&file).ok()?;
     deserialize(&data, path, mtime, size)
@@ -248,7 +253,12 @@ fn serialize(
     Some(out)
 }
 
-fn deserialize(data: &[u8], path: &Path, mtime: Option<SystemTime>, size: u64) -> Option<Vec<Frame>> {
+fn deserialize(
+    data: &[u8],
+    path: &Path,
+    mtime: Option<SystemTime>,
+    size: u64,
+) -> Option<Vec<Frame>> {
     let mut at = 0usize;
     // Little-endian integer readers that bounds-check and advance `at`.
     macro_rules! read {
@@ -295,7 +305,9 @@ fn deserialize(data: &[u8], path: &Path, mtime: Option<SystemTime>, size: u64) -
         let denom = read!(u32);
         let left = read!(u32);
         let top = read!(u32);
-        let byte_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
         if at + byte_len > data.len() {
             return None;
         }
@@ -316,7 +328,8 @@ mod tests {
 
     /// A private cache directory for one test, removed on the way out.
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustyview-cache-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustyview-cache-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -344,7 +357,12 @@ mod tests {
         std::fs::write(&source, b"identity only, not a real png").unwrap();
         let (mtime, size) = identity(&source);
 
-        let frames = vec![Frame::from_parts(test_image(), 1, 2, Delay::from_numer_denom_ms(120, 1))];
+        let frames = vec![Frame::from_parts(
+            test_image(),
+            1,
+            2,
+            Delay::from_numer_denom_ms(120, 1),
+        )];
         store_in(&dir, &source, mtime, size, &frames);
 
         let loaded = load_in(&dir, &source, mtime, size).expect("entry should load");

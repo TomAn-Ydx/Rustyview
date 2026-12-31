@@ -21,9 +21,14 @@ pub struct TrashRecord {
 /// (used by tests to avoid touching the real trash).
 pub fn trash_dirs() -> (PathBuf, PathBuf) {
     if let Ok(dir) = std::env::var("RUSTYVIEW_TRASH_DIR") {
-        return (PathBuf::from(&dir).join("files"), PathBuf::from(dir).join("info"));
+        return (
+            PathBuf::from(&dir).join("files"),
+            PathBuf::from(dir).join("info"),
+        );
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     (
         home.join(".local/share/Trash/files"),
         home.join(".local/share/Trash/info"),

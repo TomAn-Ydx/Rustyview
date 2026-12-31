@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use gpui::{App, Asset, RenderImage};
-use image::{AnimationDecoder, Frame, ImageFormat as EncodedFormat, ImageReader, RgbaImage};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops;
+use image::{AnimationDecoder, Frame, ImageFormat as EncodedFormat, ImageReader, RgbaImage};
 
 use gamut_avif::{AvifContainer, AvifDecoder};
 use gamut_core::DecodeImage;
@@ -54,9 +54,16 @@ static SVG_FONTS: std::sync::LazyLock<resvg::usvg::FontdbResolver> =
                     })
                     .map(str::to_string)
             }
-            if let Some(family) =
-                pick(&db, &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial", "Verdana"])
-            {
+            if let Some(family) = pick(
+                &db,
+                &[
+                    "Noto Sans",
+                    "DejaVu Sans",
+                    "Liberation Sans",
+                    "Arial",
+                    "Verdana",
+                ],
+            ) {
                 db.set_sans_serif_family(family);
             }
             if let Some(family) = pick(
@@ -226,8 +233,7 @@ pub fn register_jxl_decoder() {
 /// decoder applies the file's `irot`/`imir` display transforms and alpha
 /// compositing itself, so the pixels come out upright and ready to show.
 fn decode_avif(path: &Path) -> anyhow::Result<RgbaImage> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let buf: gamut_core::ImageBuf<gamut_core::Rgba8> = AvifDecoder::new()
         .decode_image(&bytes)
         .map_err(|err| anyhow::anyhow!("AVIF decode failed: {err}"))?;
@@ -241,8 +247,7 @@ fn decode_avif(path: &Path) -> anyhow::Result<RgbaImage> {
 /// the coded frame size (AVIF `irot`/`imir` display transforms are rare and
 /// left as-is, matching how RAW sensor dimensions are reported).
 pub fn avif_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let container = AvifContainer::parse(&bytes)
         .map_err(|err| anyhow::anyhow!("AVIF header parse failed: {err}"))?;
     let item_id = container.image().primary_item().id();
@@ -333,8 +338,7 @@ fn srgb_lut() -> &'static [u8; 65536] {
 /// other input it does not handle, so every parse step is wrapped: a bad or
 /// unusual file becomes a clean error instead of taking the viewer down.
 fn decode_psd(path: &Path) -> anyhow::Result<RgbaImage> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     // PSB (Photoshop Large Document, version 2) is rejected by the psd
     // crate with a cryptic header complaint; say what it actually is.
     if bytes.len() >= 6 && bytes[4] == 0 && bytes[5] == 2 {
@@ -375,8 +379,7 @@ pub fn psd_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
 /// own pixel ceiling (256 MP by default) guards against tiny files asking
 /// for enormous allocations.
 fn decode_heic(path: &Path) -> anyhow::Result<RgbaImage> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let options = heic_rs::DecodeOptions {
         layout: heic_rs::PixelLayout::Rgba8,
         ..Default::default()
@@ -391,10 +394,8 @@ fn decode_heic(path: &Path) -> anyhow::Result<RgbaImage> {
 /// probe, mirroring [`avif_dimensions`]. The image crate cannot read HEIC,
 /// so folder scans leave the dimensions `None` until the image is viewed.
 pub fn heic_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
-    let info = heic_rs::probe(&bytes)
-        .map_err(|err| anyhow::anyhow!("HEIC probe failed: {err}"))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let info = heic_rs::probe(&bytes).map_err(|err| anyhow::anyhow!("HEIC probe failed: {err}"))?;
     Ok((info.width, info.height))
 }
 
@@ -404,8 +405,7 @@ pub fn heic_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
 /// codestream and JP2 file) flow through the same call; it sniffs the
 /// framing itself.
 fn decode_jpeg2000(path: &Path) -> anyhow::Result<RgbaImage> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let image = oxideav_jpeg2000::decode_rgba8(&bytes)
         .map_err(|err| anyhow::anyhow!("JPEG 2000 decode failed: {err}"))?;
     RgbaImage::from_raw(image.width, image.height, image.data)
@@ -416,8 +416,7 @@ fn decode_jpeg2000(path: &Path) -> anyhow::Result<RgbaImage> {
 /// lazy probe. The image crate cannot read JPEG 2000, so folder scans leave
 /// the dimensions `None` until the image is viewed.
 pub fn jpeg2000_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let info = oxideav_jpeg2000::info(&bytes)
         .map_err(|err| anyhow::anyhow!("JPEG 2000 probe failed: {err}"))?;
     Ok((info.width, info.height))
@@ -446,8 +445,7 @@ fn jxl_animation_frames(path: &Path) -> anyhow::Result<Option<Vec<Frame>>> {
 
     let jxl_err = |err: jxl::error::Error| anyhow::anyhow!("JPEG XL decode failed: {err}");
     let input = &mut BufReader::new(
-        std::fs::File::open(path)
-            .with_context(|| format!("cannot open {}", path.display()))?,
+        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?,
     );
     let mut decoder = ApiJxlDecoder::new(JxlDecoderOptions::default());
     let info = match decoder.process(input, None, None) {
@@ -477,8 +475,16 @@ fn jxl_animation_frames(path: &Path) -> anyhow::Result<Option<Vec<Frame>>> {
     // stay 8-bit, deeper ones decode natively and are cast down afterwards.
     let (color_type, pixel_color_type, data_format) = match info.bit_depth {
         JxlBitDepth::Float { .. } => (
-            if has_alpha { ColorType::Rgba32F } else { ColorType::Rgb32F },
-            if has_alpha { JxlColorType::Rgba } else { JxlColorType::Rgb },
+            if has_alpha {
+                ColorType::Rgba32F
+            } else {
+                ColorType::Rgb32F
+            },
+            if has_alpha {
+                JxlColorType::Rgba
+            } else {
+                JxlColorType::Rgb
+            },
             JxlDataFormat::F32 {
                 endianness: Endianness::native(),
             },
@@ -601,8 +607,12 @@ fn jxl_animation_frames(path: &Path) -> anyhow::Result<Option<Vec<Frame>>> {
                     .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::La8 => image::DynamicImage::ImageLumaA8(
-                ImageBuffer::<LumaA<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<LumaA<u8>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_u8),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::Rgb8 => image::DynamicImage::ImageRgb8(
                 ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
@@ -613,28 +623,52 @@ fn jxl_animation_frames(path: &Path) -> anyhow::Result<Option<Vec<Frame>>> {
                     .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::L16 => image::DynamicImage::ImageLuma16(
-                ImageBuffer::<Luma<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<Luma<u16>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_u16),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::La16 => image::DynamicImage::ImageLumaA16(
-                ImageBuffer::<LumaA<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<LumaA<u16>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_u16),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::Rgb16 => image::DynamicImage::ImageRgb16(
-                ImageBuffer::<Rgb<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<Rgb<u16>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_u16),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::Rgba16 => image::DynamicImage::ImageRgba16(
-                ImageBuffer::<Rgba<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<Rgba<u16>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_u16),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::Rgb32F => image::DynamicImage::ImageRgb32F(
-                ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, std::mem::take(&mut buffer_f32))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<Rgb<f32>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_f32),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             ColorType::Rgba32F => image::DynamicImage::ImageRgba32F(
-                ImageBuffer::<Rgba<f32>, _>::from_raw(width, height, std::mem::take(&mut buffer_f32))
-                    .context("JPEG XL frame buffer had the wrong size")?,
+                ImageBuffer::<Rgba<f32>, _>::from_raw(
+                    width,
+                    height,
+                    std::mem::take(&mut buffer_f32),
+                )
+                .context("JPEG XL frame buffer had the wrong size")?,
             ),
             other => anyhow::bail!("unexpected JPEG XL output color type {other:?}"),
         };
@@ -738,8 +772,7 @@ pub fn raw_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
 /// size follows the SVG's intrinsic size, clamped to the [`MIN_SVG_DIMENSION`]
 /// / [`MAX_SVG_DIMENSION`] band (uniform scale, so the aspect never changes).
 fn render_svg(path: &Path) -> anyhow::Result<RgbaImage> {
-    let data = std::fs::read(path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     // Relative <image href="..."> references resolve against the SVG's folder.
     let options = resvg::usvg::Options {
         resources_dir: path.parent().map(|parent| parent.to_path_buf()),
@@ -759,8 +792,8 @@ fn render_svg(path: &Path) -> anyhow::Result<RgbaImage> {
     let width = (width * scale).round().max(1.0) as u32;
     let height = (height * scale).round().max(1.0) as u32;
 
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
-        .context("SVG rendered to an invalid size")?;
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(width, height).context("SVG rendered to an invalid size")?;
     // White background: transparent SVGs would otherwise vanish on the
     // viewer's dark canvas.
     pixmap.fill(resvg::tiny_skia::Color::WHITE);
@@ -769,8 +802,7 @@ fn render_svg(path: &Path) -> anyhow::Result<RgbaImage> {
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    RgbaImage::from_raw(width, height, pixmap.take())
-        .context("SVG rasterization failed")
+    RgbaImage::from_raw(width, height, pixmap.take()).context("SVG rasterization failed")
 }
 
 /// Decode an application icon file (SVG or raster) for the Open With menu.
@@ -1122,7 +1154,7 @@ impl Asset for ImageAsset {
 }
 #[cfg(test)]
 mod tests {
-    use super::{DecodeRequest, decode};
+    use super::{decode, DecodeRequest};
 
     /// Path to a small sample file shipped under `testdata/`.
     fn fixture(name: &str) -> std::path::PathBuf {
@@ -1135,7 +1167,13 @@ mod tests {
     /// resource sections, and the composite given as planar channel data.
     /// ImageMagick's PSD writer produces files not even it can read back,
     /// so fixtures are built here instead of shelling out.
-    fn write_minimal_psd(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], compression: u16) {
+    fn write_minimal_psd(
+        path: &std::path::Path,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        compression: u16,
+    ) {
         let mut bytes = Vec::new();
         // File header (26 bytes).
         bytes.extend_from_slice(b"8BPS");
@@ -1146,8 +1184,8 @@ mod tests {
         bytes.extend_from_slice(&width.to_be_bytes());
         bytes.extend_from_slice(&8u16.to_be_bytes()); // depth: bits per channel
         bytes.extend_from_slice(&3u16.to_be_bytes()); // colour mode: RGB
-        // Colour mode data, image resources and layer/mask sections: empty.
-        // A zero-length layer section is the crate's fast path for "no layers".
+                                                      // Colour mode data, image resources and layer/mask sections: empty.
+                                                      // A zero-length layer section is the crate's fast path for "no layers".
         bytes.extend_from_slice(&0u32.to_be_bytes());
         bytes.extend_from_slice(&0u32.to_be_bytes());
         bytes.extend_from_slice(&0u32.to_be_bytes());
@@ -1229,13 +1267,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustyview-bgra-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("red.png");
-        let image = image::ImageBuffer::from_pixel(
-            1,
-            1,
-            image::Rgba([255, 0, 0, 255]),
-        );
+        let image = image::ImageBuffer::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
         image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()),
+                image::ImageFormat::Png,
+            )
             .unwrap();
 
         let request = DecodeRequest {
@@ -1261,12 +1298,16 @@ mod tests {
     /// skip decoding entirely.
     #[test]
     fn decode_populates_disk_cache() {
-        let dir = std::env::temp_dir().join(format!("rustyview-decode-cache-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustyview-decode-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cached.png");
         let image = image::ImageBuffer::from_pixel(1, 1, image::Rgba([0, 128, 255, 255]));
         image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()),
+                image::ImageFormat::Png,
+            )
             .unwrap();
 
         let request = DecodeRequest {
@@ -1304,14 +1345,23 @@ mod tests {
         assert_eq!(img.dimensions(), (16, 16));
         let left = img.get_pixel(0, 0).0;
         let right = img.get_pixel(15, 0).0;
-        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left half should be red, got {left:?}");
-        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right half should be blue, got {right:?}");
+        assert!(
+            left[0] > 200 && left[1] < 60 && left[2] < 60,
+            "left half should be red, got {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 60 && right[1] < 60,
+            "right half should be blue, got {right:?}"
+        );
     }
 
     /// AVIF dimensions come from the container header without decoding.
     #[test]
     fn avif_dimensions_from_header() {
-        assert_eq!(super::avif_dimensions(&fixture("sample.avif")).unwrap(), (16, 16));
+        assert_eq!(
+            super::avif_dimensions(&fixture("sample.avif")).unwrap(),
+            (16, 16)
+        );
     }
 
     /// A lossless 16×16 JPEG XL decodes through the registered image-crate
@@ -1324,8 +1374,14 @@ mod tests {
         assert_eq!(img.dimensions(), (16, 16));
         let left = img.get_pixel(0, 0).0;
         let right = img.get_pixel(15, 0).0;
-        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left half should be red, got {left:?}");
-        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right half should be blue, got {right:?}");
+        assert!(
+            left[0] > 200 && left[1] < 60 && left[2] < 60,
+            "left half should be red, got {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 60 && right[1] < 60,
+            "right half should be blue, got {right:?}"
+        );
     }
 
     /// An animated WebP yields one frame per animation frame, each a full
@@ -1338,13 +1394,22 @@ mod tests {
         assert_eq!(frames.len(), 2, "two animation frames");
         for frame in &frames {
             assert_eq!(frame.buffer().dimensions(), (16, 16));
-            assert!(frame.delay().numer_denom_ms().0 > 0, "frame should have a delay");
+            assert!(
+                frame.delay().numer_denom_ms().0 > 0,
+                "frame should have a delay"
+            );
         }
         // Frame 0 is solid red, frame 1 solid blue.
         let first = frames[0].buffer().get_pixel(0, 0).0;
         let second = frames[1].buffer().get_pixel(0, 0).0;
-        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
-        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
+        assert!(
+            first[0] > 200 && first[1] < 60 && first[2] < 60,
+            "frame 0 should be red, got {first:?}"
+        );
+        assert!(
+            second[2] > 200 && second[0] < 60 && second[1] < 60,
+            "frame 1 should be blue, got {second:?}"
+        );
     }
 
     #[test]
@@ -1355,13 +1420,22 @@ mod tests {
         assert_eq!(frames.len(), 2, "two animation frames");
         for frame in &frames {
             assert_eq!(frame.buffer().dimensions(), (16, 16));
-            assert!(frame.delay().numer_denom_ms().0 > 0, "frame should have a delay");
+            assert!(
+                frame.delay().numer_denom_ms().0 > 0,
+                "frame should have a delay"
+            );
         }
         // Frame 0 is solid red, frame 1 solid blue.
         let first = frames[0].buffer().get_pixel(0, 0).0;
         let second = frames[1].buffer().get_pixel(0, 0).0;
-        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
-        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
+        assert!(
+            first[0] > 200 && first[1] < 60 && first[2] < 60,
+            "frame 0 should be red, got {first:?}"
+        );
+        assert!(
+            second[2] > 200 && second[0] < 60 && second[1] < 60,
+            "frame 1 should be blue, got {second:?}"
+        );
     }
 
     /// Animated JPEG XL: `cjxl` converted the two-frame APNG fixture into a
@@ -1382,8 +1456,14 @@ mod tests {
         // Frame 0 is solid red, frame 1 solid blue (same as the APNG fixture).
         let first = frames[0].buffer().get_pixel(0, 0).0;
         let second = frames[1].buffer().get_pixel(0, 0).0;
-        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
-        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
+        assert!(
+            first[0] > 200 && first[1] < 60 && first[2] < 60,
+            "frame 0 should be red, got {first:?}"
+        );
+        assert!(
+            second[2] > 200 && second[0] < 60 && second[1] < 60,
+            "frame 1 should be blue, got {second:?}"
+        );
     }
 
     #[test]
@@ -1394,8 +1474,14 @@ mod tests {
         assert_eq!(image.dimensions(), (16, 16));
         let left = image.get_pixel(2, 8).0;
         let right = image.get_pixel(13, 8).0;
-        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left should be red, got {left:?}");
-        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right should be blue, got {right:?}");
+        assert!(
+            left[0] > 200 && left[1] < 60 && left[2] < 60,
+            "left should be red, got {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 60 && right[1] < 60,
+            "right should be blue, got {right:?}"
+        );
     }
 
     #[test]
@@ -1409,8 +1495,14 @@ mod tests {
         assert_eq!(image.dimensions(), (16, 16));
         let left = image.get_pixel(2, 8).0;
         let right = image.get_pixel(13, 8).0;
-        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left should be red, got {left:?}");
-        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right should be blue, got {right:?}");
+        assert!(
+            left[0] > 200 && left[1] < 60 && left[2] < 60,
+            "left should be red, got {left:?}"
+        );
+        assert!(
+            right[2] > 200 && right[0] < 60 && right[1] < 60,
+            "right should be blue, got {right:?}"
+        );
     }
 
     #[test]
@@ -1422,8 +1514,14 @@ mod tests {
             assert_eq!((image.width(), image.height()), (16, 16), "{name}");
             let left = image.get_pixel(2, 8).0;
             let right = image.get_pixel(13, 8).0;
-            assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "{name} left should be red, got {left:?}");
-            assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "{name} right should be blue, got {right:?}");
+            assert!(
+                left[0] > 200 && left[1] < 60 && left[2] < 60,
+                "{name} left should be red, got {left:?}"
+            );
+            assert!(
+                right[2] > 200 && right[0] < 60 && right[1] < 60,
+                "{name} right should be blue, got {right:?}"
+            );
         }
         assert_eq!(
             super::jpeg2000_dimensions(&fixture("sample.jp2")).unwrap(),
@@ -1479,8 +1577,7 @@ mod tests {
     /// encoder), so the test exercises encoder → decoder → transform.
     #[test]
     fn exr_display_transform_clamps_and_encodes_srgb() {
-        let path =
-            std::env::temp_dir().join(format!("rustyview-exr-{}.exr", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rustyview-exr-{}.exr", std::process::id()));
         // black, linear mid, white, and a clamp/negative/half-alpha pixel.
         let values: Vec<f32> = vec![
             0.0, 0.0, 0.0, 1.0, // → (0, 0, 0, 255)
@@ -1524,11 +1621,18 @@ mod tests {
         let mut image = image::RgbaImage::new(3, 2);
         for y in 0..2 {
             for x in 0..3 {
-                image.put_pixel(x, y, image::Rgba([(x * 80) as u8, (y * 120) as u8, 200, 255]));
+                image.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([(x * 80) as u8, (y * 120) as u8, 200, 255]),
+                );
             }
         }
         image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()),
+                image::ImageFormat::Png,
+            )
             .unwrap();
 
         let request = |rotation: u16, flip_h: bool, flip_v: bool| DecodeRequest {
@@ -1540,7 +1644,9 @@ mod tests {
             generation: 0,
         };
         let base = decode(&request(0, false, false)).unwrap();
-        for (rotation, flip_h, flip_v) in [(90, false, false), (180, true, false), (270, false, true)] {
+        for (rotation, flip_h, flip_v) in
+            [(90, false, false), (180, true, false), (270, false, true)]
+        {
             let direct = decode(&request(rotation, flip_h, flip_v)).unwrap();
             let fast = super::transform(&base, rotation, flip_h, flip_v);
             assert_eq!(fast.frame_count(), direct.frame_count());
@@ -1564,7 +1670,10 @@ mod tests {
             image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
         });
         image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()),
+                image::ImageFormat::Png,
+            )
             .unwrap();
 
         let base = decode(&DecodeRequest {
@@ -1743,15 +1852,26 @@ mod tests {
         let size = icon.size(0);
         assert_eq!((size.width.0, size.height.0), (16, 16));
         let bytes = icon.as_bytes(0).unwrap();
-        assert_eq!(&bytes[..4], &[0, 0, 255, 255], "left pixel is opaque red BGRA");
+        assert_eq!(
+            &bytes[..4],
+            &[0, 0, 255, 255],
+            "left pixel is opaque red BGRA"
+        );
         let right = 15 * 4;
-        assert_eq!(&bytes[right..right + 4], &[0, 0, 0, 0], "right half is transparent");
+        assert_eq!(
+            &bytes[right..right + 4],
+            &[0, 0, 0, 0],
+            "right half is transparent"
+        );
 
         // A raster icon keeps its pixels (straight alpha, swapped to BGRA).
         let png_path = dir.join("part.png");
         let png = image::ImageBuffer::from_pixel(4, 4, image::Rgba([255u8, 128, 0, 128]));
         image::DynamicImage::ImageRgba8(png)
-            .write_to(&mut std::fs::File::create(&png_path).unwrap(), image::ImageFormat::Png)
+            .write_to(
+                &mut std::fs::File::create(&png_path).unwrap(),
+                image::ImageFormat::Png,
+            )
             .unwrap();
         let icon = super::render_app_icon(&png_path, 64).unwrap();
         let bytes = icon.as_bytes(0).unwrap();
@@ -1797,10 +1917,26 @@ mod tests {
         for (orientation, tl, tr, bl, br) in cases {
             let image = super::apply_exif_orientation(corner_grid(), orientation);
             assert_eq!(image.dimensions(), (2, 2), "orientation {orientation}");
-            assert_eq!(image.get_pixel(0, 0), &image::Rgba(tl), "orientation {orientation} top-left");
-            assert_eq!(image.get_pixel(1, 0), &image::Rgba(tr), "orientation {orientation} top-right");
-            assert_eq!(image.get_pixel(0, 1), &image::Rgba(bl), "orientation {orientation} bottom-left");
-            assert_eq!(image.get_pixel(1, 1), &image::Rgba(br), "orientation {orientation} bottom-right");
+            assert_eq!(
+                image.get_pixel(0, 0),
+                &image::Rgba(tl),
+                "orientation {orientation} top-left"
+            );
+            assert_eq!(
+                image.get_pixel(1, 0),
+                &image::Rgba(tr),
+                "orientation {orientation} top-right"
+            );
+            assert_eq!(
+                image.get_pixel(0, 1),
+                &image::Rgba(bl),
+                "orientation {orientation} bottom-left"
+            );
+            assert_eq!(
+                image.get_pixel(1, 1),
+                &image::Rgba(br),
+                "orientation {orientation} bottom-right"
+            );
         }
     }
 
@@ -1810,11 +1946,19 @@ mod tests {
         let image = image::RgbaImage::new(2, 3); // width 2, height 3
         for orientation in [5u8, 6, 7, 8] {
             let out = super::apply_exif_orientation(image.clone(), orientation);
-            assert_eq!(out.dimensions(), (3, 2), "orientation {orientation} swaps axes");
+            assert_eq!(
+                out.dimensions(),
+                (3, 2),
+                "orientation {orientation} swaps axes"
+            );
         }
         for orientation in [1u8, 2, 3, 4] {
             let out = super::apply_exif_orientation(image.clone(), orientation);
-            assert_eq!(out.dimensions(), (2, 3), "orientation {orientation} keeps axes");
+            assert_eq!(
+                out.dimensions(),
+                (2, 3),
+                "orientation {orientation} keeps axes"
+            );
         }
     }
 
@@ -1919,14 +2063,16 @@ mod tests {
     /// must come out of `decode` upright — width and height exchanged.
     #[test]
     fn decode_applies_exif_orientation() {
-        let dir = std::env::temp_dir().join(format!("rustyview-orient-decode-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustyview-orient-decode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("rotated.jpg");
 
         // A real 4x2 JPEG (width 4, height 2); JPEG is lossy, so only the
         // dimensions are checked, not exact pixels.
         let mut cursor = std::io::Cursor::new(Vec::new());
-        let image = image::RgbaImage::from_fn(4, 2, |x, _y| image::Rgba([(x * 60) as u8, 0, 0, 255]));
+        let image =
+            image::RgbaImage::from_fn(4, 2, |x, _y| image::Rgba([(x * 60) as u8, 0, 0, 255]));
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut cursor, image::ImageFormat::Jpeg)
             .unwrap();
@@ -1968,5 +2114,3 @@ mod tests {
         assert_eq!(untouched, image);
     }
 }
-
-

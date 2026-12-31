@@ -106,7 +106,11 @@ pub fn frame_svg(aspect: f32, color: u32, size: u32, dashed: bool) -> String {
         c = w - 2.0 * r,
         d = h - 2.0 * r,
     );
-    let dash = if dashed { " stroke-dasharray=\"3 3\"" } else { "" };
+    let dash = if dashed {
+        " stroke-dasharray=\"3 3\""
+    } else {
+        ""
+    };
     format!(
         concat!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\" ",

@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, Image, ImageFormat, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    PinchEvent, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, TouchPhase,
-    Window, canvas, div, img,
-    prelude::*, px, rgb, size, svg,
+    canvas, div, img, prelude::*, px, rgb, size, svg, AnimationExt, AnyElement, AnyWindowHandle,
+    App, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, ScrollDelta, ScrollEvent,
+    SharedString, Size, Subscription, Task, TouchPhase, Window,
 };
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, ValueMapping};
 use image::RgbaImage;
@@ -247,12 +246,13 @@ impl Viewer {
                 .mapping(ValueMapping::Logarithmic)
                 .default_value(1.0)
         });
-        let zoom_slider_sub = cx.subscribe(&zoom_slider, |this, _entity, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(value) = event {
-                this.zoom = Zoom::Level(value.start().clamp(MIN_ZOOM, MAX_ZOOM));
-                cx.notify();
-            }
-        });
+        let zoom_slider_sub =
+            cx.subscribe(&zoom_slider, |this, _entity, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(value) = event {
+                    this.zoom = Zoom::Level(value.start().clamp(MIN_ZOOM, MAX_ZOOM));
+                    cx.notify();
+                }
+            });
         let mut this = Self {
             library: None,
             index: 0,
@@ -427,7 +427,9 @@ impl Viewer {
 
     /// The folder currently browsed (test/debug helper).
     pub fn library_folder(&self) -> Option<&std::path::Path> {
-        self.library.as_ref().map(|library| library.folder.as_path())
+        self.library
+            .as_ref()
+            .map(|library| library.folder.as_path())
     }
 
     /// Whether the dark theme is active (test/debug helper).
@@ -582,7 +584,9 @@ impl Viewer {
 
     /// Original (untransformed) image size of the current entry.
     fn current_dimensions(&self) -> (u32, u32) {
-        self.current().and_then(|entry| entry.dimensions).unwrap_or((1, 1))
+        self.current()
+            .and_then(|entry| entry.dimensions)
+            .unwrap_or((1, 1))
     }
 
     /// Window-space mouse position to image-space coordinates; the canvas
@@ -607,11 +611,7 @@ impl Viewer {
             return;
         };
         if !crop::is_encodable(&entry.path) {
-            self.show_toast(
-                "Cropping this format is not supported yet".into(),
-                None,
-                cx,
-            );
+            self.show_toast("Cropping this format is not supported yet".into(), None, cx);
             return;
         }
         let (w, h) = self.current_dimensions();
@@ -858,16 +858,10 @@ impl Viewer {
             let save_path = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    crop::save_edited(&save_path, base, &crop).map(|_| ())
-                })
+                .spawn(async move { crop::save_edited(&save_path, base, &crop).map(|_| ()) })
                 .await;
             let _ = this.update(cx, |viewer, cx| match result {
-                Ok(()) => viewer.show_toast(
-                    format!("Saved {}", path.display()).into(),
-                    None,
-                    cx,
-                ),
+                Ok(()) => viewer.show_toast(format!("Saved {}", path.display()).into(), None, cx),
                 Err(err) => {
                     viewer.show_toast(format!("Could not save: {err}").into(), None, cx);
                 }
@@ -909,19 +903,17 @@ impl Viewer {
             self.slideshow_task = None;
             return;
         }
-        self.slideshow_task = Some(cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(SLIDESHOW_INTERVAL)
-                    .await;
+        self.slideshow_task = Some(
+            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| loop {
+                cx.background_executor().timer(SLIDESHOW_INTERVAL).await;
                 let continued = this
                     .update(cx, |this, cx| this.go_next(cx))
                     .unwrap_or(false);
                 if !continued {
                     break;
                 }
-            }
-        }));
+            }),
+        );
     }
 
     /// Open a dialog (keyboard shortcuts, about) as an in-window modal: a
@@ -1007,7 +999,9 @@ impl Viewer {
                     if settled {
                         break;
                     }
-                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
                 }
             }));
     }
@@ -1182,11 +1176,7 @@ impl Viewer {
             return;
         };
         if !wallpaper::is_kde_plasma() {
-            self.show_toast(
-                "Setting the wallpaper needs KDE Plasma".into(),
-                None,
-                cx,
-            );
+            self.show_toast("Setting the wallpaper needs KDE Plasma".into(), None, cx);
             return;
         }
         let path = entry.path;
@@ -1234,7 +1224,11 @@ impl Viewer {
         self.zoom = self.default_zoom();
         self.pan = gpui::Point::default();
         self.load_info(cx);
-        self.show_toast("Moved to Trash".into(), Some(Undo::RestoreTrash(record)), cx);
+        self.show_toast(
+            "Moved to Trash".into(),
+            Some(Undo::RestoreTrash(record)),
+            cx,
+        );
         cx.notify();
     }
 
@@ -1294,11 +1288,7 @@ impl Viewer {
     fn open_with_submenu(&mut self, cx: &mut Context<Self>) {
         let Some((path, mime)) = self.open_with_target() else {
             self.open_with_open = false;
-            self.show_toast(
-                "No applications found for this file type".into(),
-                None,
-                cx,
-            );
+            self.show_toast("No applications found for this file type".into(), None, cx);
             return;
         };
         self.open_with_open = true;
@@ -1307,12 +1297,7 @@ impl Viewer {
 
     /// Load the applications and icons for `mime` in the background unless
     /// that list is already cached or being scanned.
-    fn ensure_open_with(
-        &mut self,
-        path: PathBuf,
-        mime: &'static str,
-        cx: &mut Context<Self>,
-    ) {
+    fn ensure_open_with(&mut self, path: PathBuf, mime: &'static str, cx: &mut Context<Self>) {
         if self.open_with_mime.as_deref() == Some(mime)
             || self.open_with_loading.as_deref() == Some(mime)
         {
@@ -1326,12 +1311,9 @@ impl Viewer {
                     open_with::apps_for_path(&path)
                         .into_iter()
                         .map(|entry| {
-                            let icon = entry
-                                .icon_file
-                                .as_deref()
-                                .and_then(|icon_path| {
-                                    decode::render_app_icon(icon_path, OPEN_WITH_ICON_PX)
-                                });
+                            let icon = entry.icon_file.as_deref().and_then(|icon_path| {
+                                decode::render_app_icon(icon_path, OPEN_WITH_ICON_PX)
+                            });
                             OpenWithApp { entry, icon }
                         })
                         .collect::<Vec<_>>()
@@ -1372,7 +1354,11 @@ impl Viewer {
             Ok(()) => cx.notify(),
             Err(err) => {
                 log::error!("open with {} failed: {err}", entry.id);
-                self.show_toast(format!("Could not open {}: {err}", entry.name).into(), None, cx);
+                self.show_toast(
+                    format!("Could not open {}: {err}", entry.name).into(),
+                    None,
+                    cx,
+                );
             }
         }
     }
@@ -1458,7 +1444,11 @@ impl Viewer {
         let theme = Theme::current(self.dark);
         let root = cx.entity();
 
-        let info_width = if self.show_info { INFO_PANEL_WIDTH } else { 0.0 };
+        let info_width = if self.show_info {
+            INFO_PANEL_WIDTH
+        } else {
+            0.0
+        };
         let window_size = window.bounds().size;
         self.canvas_size = size(
             px((window_size.width.as_f32() - info_width).max(50.0)),
@@ -1489,19 +1479,18 @@ impl Viewer {
                     } else {
                         div().into_any_element()
                     })
-                    .when(self.menu_open || self.zoom_menu_open || self.zoom_slider_open, |this| {
-                        // Click-away scrim behind the open popover.
-                        let root = root.clone();
-                        this.child(
-                            div()
-                                .id("rustyview-scrim")
-                                .absolute()
-                                .inset_0()
-                                .on_click(move |_: &ClickEvent, _window, cx| {
+                    .when(
+                        self.menu_open || self.zoom_menu_open || self.zoom_slider_open,
+                        |this| {
+                            // Click-away scrim behind the open popover.
+                            let root = root.clone();
+                            this.child(div().id("rustyview-scrim").absolute().inset_0().on_click(
+                                move |_: &ClickEvent, _window, cx| {
                                     root.update(cx, |viewer, cx| viewer.close_popovers(cx));
-                                }),
-                        )
-                    })
+                                },
+                            ))
+                        },
+                    )
                     // Pills paint (and hit-test) above the scrim so they stay
                     // usable — and toggleable — while a popover is open.
                     // The navigation arrows are hidden while cropping: there
@@ -1591,17 +1580,12 @@ impl Viewer {
                                  saving will permanently lose these modifications.",
                             ),
                     )
-                    .child(prompt_button(
-                        "Save",
-                        theme.hover,
-                        theme.text,
-                        {
-                            let root = root.clone();
-                            move |_: &ClickEvent, _window, cx| {
-                                root.update(cx, |viewer, cx| viewer.save_crop(cx));
-                            }
-                        },
-                    ))
+                    .child(prompt_button("Save", theme.hover, theme.text, {
+                        let root = root.clone();
+                        move |_: &ClickEvent, _window, cx| {
+                            root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                        }
+                    }))
                     .child(prompt_button(
                         "Discard",
                         theme.danger_bg,
@@ -1613,17 +1597,12 @@ impl Viewer {
                             }
                         },
                     ))
-                    .child(prompt_button(
-                        "Cancel",
-                        theme.hover,
-                        theme.text,
-                        {
-                            let root = root.clone();
-                            move |_: &ClickEvent, _window, cx| {
-                                root.update(cx, |viewer, _cx| viewer.crop_prompt = false);
-                            }
-                        },
-                    )),
+                    .child(prompt_button("Cancel", theme.hover, theme.text, {
+                        let root = root.clone();
+                        move |_: &ClickEvent, _window, cx| {
+                            root.update(cx, |viewer, _cx| viewer.crop_prompt = false);
+                        }
+                    })),
             )
     }
 
@@ -1709,7 +1688,9 @@ impl Viewer {
                             .id("rustyview-dialog-scroll")
                             .overflow_y_scroll()
                             .child(match kind {
-                                Overlay::Shortcuts => render_shortcut_table(theme).into_any_element(),
+                                Overlay::Shortcuts => {
+                                    render_shortcut_table(theme).into_any_element()
+                                }
                                 Overlay::About => render_about(theme).into_any_element(),
                             }),
                     ),
@@ -1744,7 +1725,9 @@ impl Viewer {
                         false,
                         false,
                         "Open folder (Ctrl+O)",
-                        |root, _window, cx| root.update(cx, |viewer, cx| viewer.open_folder_dialog(cx)),
+                        |root, _window, cx| {
+                            root.update(cx, |viewer, cx| viewer.open_folder_dialog(cx))
+                        },
                     ))
                     .child(icon_button(
                         "fullscreen",
@@ -1798,9 +1781,7 @@ impl Viewer {
                         self.crop.is_some(),
                         "Rotate left (Shift+R)",
                         |root, _window, cx| {
-                            root.update(cx, |viewer, cx| {
-                                viewer.rotate_counter_clockwise(cx)
-                            });
+                            root.update(cx, |viewer, cx| viewer.rotate_counter_clockwise(cx));
                         },
                     ))
                     .child(icon_button(
@@ -1877,8 +1858,8 @@ impl Viewer {
             .overflow_hidden()
             .bg(rgb(theme.canvas_bg))
             .track_focus(&self.focus_handle)
-            .on_scroll(cx.listener(
-                |this: &mut Viewer, event: &ScrollEvent, _window, cx| {
+            .on_scroll(
+                cx.listener(|this: &mut Viewer, event: &ScrollEvent, _window, cx| {
                     // Wheel away from the user (negative delta) zooms in. The
                     // step is exponential in the travelled distance, so the
                     // total zoom depends on how far the gesture moved, not on
@@ -1892,10 +1873,10 @@ impl Viewer {
                     }
                     this.apply_zoom((-dy * ZOOM_PER_PIXEL).exp(), Some(event.position));
                     cx.notify();
-                },
-            ))
-            .on_pinch(cx.listener(
-                |this: &mut Viewer, event: &PinchEvent, _window, cx| {
+                }),
+            )
+            .on_pinch(
+                cx.listener(|this: &mut Viewer, event: &PinchEvent, _window, cx| {
                     // Fingers spreading (positive delta) zooms in. The scale
                     // delta is already proportional to finger movement, so it
                     // is applied as-is around the pinch centre.
@@ -1904,8 +1885,8 @@ impl Viewer {
                     }
                     this.apply_zoom((1.0 + event.delta).clamp(0.25, 4.0), Some(event.position));
                     cx.notify();
-                },
-            ))
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this: &mut Viewer, event: &MouseDownEvent, _window, _cx| {
@@ -1931,40 +1912,42 @@ impl Viewer {
                     });
                 }),
             )
-            .on_mouse_move(cx.listener(|this: &mut Viewer, event: &MouseMoveEvent, _window, cx| {
-                if this.crop.is_some() {
-                    let Some((ix, iy)) = this.crop_image_point(event.position) else {
+            .on_mouse_move(
+                cx.listener(|this: &mut Viewer, event: &MouseMoveEvent, _window, cx| {
+                    if this.crop.is_some() {
+                        let Some((ix, iy)) = this.crop_image_point(event.position) else {
+                            return;
+                        };
+                        let Some(drag) = this.crop_drag else {
+                            return;
+                        };
+                        let dims = this.current_dimensions();
+                        let Some(crop) = this.crop.as_mut() else {
+                            return;
+                        };
+                        let ratio = crop.ratio_wh(dims);
+                        let base = crop.base;
+                        crop.rect = match drag {
+                            CropDrag::Move { grab_x, grab_y } => crop::move_rect(
+                                crop.rect,
+                                ix - grab_x - crop.rect.x0,
+                                iy - grab_y - crop.rect.y0,
+                                base,
+                            ),
+                            CropDrag::Resize(handle) => {
+                                crop::resize_rect(crop.rect, handle, (ix, iy), ratio, base)
+                            }
+                            CropDrag::New { start } => crop::new_rect(start, (ix, iy), ratio, base),
+                        };
+                        cx.notify();
                         return;
-                    };
-                    let Some(drag) = this.crop_drag else {
-                        return;
-                    };
-                    let dims = this.current_dimensions();
-                    let Some(crop) = this.crop.as_mut() else {
-                        return;
-                    };
-                    let ratio = crop.ratio_wh(dims);
-                    let base = crop.base;
-                    crop.rect = match drag {
-                        CropDrag::Move { grab_x, grab_y } => crop::move_rect(
-                            crop.rect,
-                            ix - grab_x - crop.rect.x0,
-                            iy - grab_y - crop.rect.y0,
-                            base,
-                        ),
-                        CropDrag::Resize(handle) => {
-                            crop::resize_rect(crop.rect, handle, (ix, iy), ratio, base)
-                        }
-                        CropDrag::New { start } => crop::new_rect(start, (ix, iy), ratio, base),
-                    };
-                    cx.notify();
-                    return;
-                }
-                if let Some(drag) = &this.drag {
-                    this.pan = drag.pan_start + (event.position - drag.mouse_start);
-                    cx.notify();
-                }
-            }))
+                    }
+                    if let Some(drag) = &this.drag {
+                        this.pan = drag.pan_start + (event.position - drag.mouse_start);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this: &mut Viewer, _event: &MouseUpEvent, _window, _cx| {
@@ -1974,7 +1957,8 @@ impl Viewer {
             )
             .child(self.render_image_content(window, cx, theme))
             .when(cropping, |this| {
-                this.cursor(crop_cursor).child(self.render_crop_overlay(root, theme))
+                this.cursor(crop_cursor)
+                    .child(self.render_crop_overlay(root, theme))
             })
     }
 
@@ -2065,17 +2049,13 @@ impl Viewer {
                         .items_center()
                         .child(div().w(px(1.0)).h(px(20.0)).bg(rgb(theme.divider)))
                         .child(
-                            div()
-                                .w(px(150.0))
-                                .flex()
-                                .items_center()
-                                .child(
-                                    Slider::new(&self.zoom_slider)
-                                        .flex_1()
-                                        .bg(rgb(theme.accent))
-                                        .text_color(rgb(theme.accent_text))
-                                        .rounded(px(4.0)),
-                                ),
+                            div().w(px(150.0)).flex().items_center().child(
+                                Slider::new(&self.zoom_slider)
+                                    .flex_1()
+                                    .bg(rgb(theme.accent))
+                                    .text_color(rgb(theme.accent_text))
+                                    .rounded(px(4.0)),
+                            ),
                         )
                         .child(
                             div()
@@ -2119,7 +2099,14 @@ impl Viewer {
                         .border_1()
                         .border_color(rgb(theme.card_border))
                         .shadow_lg()
-                        .child(zoom_item(&root, theme, "zoom-in", "Zoom In", Some("+"), ZoomMenuItem::In))
+                        .child(zoom_item(
+                            &root,
+                            theme,
+                            "zoom-in",
+                            "Zoom In",
+                            Some("+"),
+                            ZoomMenuItem::In,
+                        ))
                         .child(zoom_item(
                             &root,
                             theme,
@@ -2436,7 +2423,12 @@ impl Viewer {
                             let render = cx
                                 .background_executor()
                                 .spawn(async move {
-                                    decode::transform(&base, transforms.0, transforms.1, transforms.2)
+                                    decode::transform(
+                                        &base,
+                                        transforms.0,
+                                        transforms.1,
+                                        transforms.2,
+                                    )
                                 })
                                 .await;
                             let _ = this.update(cx, |viewer, cx| {
@@ -2501,7 +2493,11 @@ impl Viewer {
                 .justify_center()
                 .p_4()
                 .text_color(rgb(0xe06c75))
-                .child(div().text_sm().child(format!("Failed to load image:\n{error}")))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Failed to load image:\n{error}")),
+                )
                 .into_any_element(),
             None => self.render_loading().into_any_element(),
         }
@@ -2728,16 +2724,96 @@ impl Viewer {
                     .grid()
                     .grid_cols(2)
                     .gap_2()
-                    .child(ratio_pick(root, theme, "ratio-free", Ratio::Free, None, original_aspect, ratio == Ratio::Free))
-                    .child(ratio_pick(root, theme, "ratio-original", Ratio::Original, None, original_aspect, ratio == Ratio::Original))
-                    .child(ratio_pick(root, theme, "ratio-square", Ratio::Fixed(1.0, 1.0), Some("Square"), original_aspect, ratio == Ratio::Fixed(1.0, 1.0)))
-                    .child(ratio_pick(root, theme, "ratio-5-4", Ratio::Fixed(5.0, 4.0), Some("5:4"), original_aspect, ratio == Ratio::Fixed(5.0, 4.0)))
-                    .child(ratio_pick(root, theme, "ratio-4-3", Ratio::Fixed(4.0, 3.0), Some("4:3"), original_aspect, ratio == Ratio::Fixed(4.0, 3.0)))
-                    .child(ratio_pick(root, theme, "ratio-3-2", Ratio::Fixed(3.0, 2.0), Some("3:2"), original_aspect, ratio == Ratio::Fixed(3.0, 2.0)))
-                    .child(ratio_pick(root, theme, "ratio-16-9", Ratio::Fixed(16.0, 9.0), Some("16:9"), original_aspect, ratio == Ratio::Fixed(16.0, 9.0)))
-                    .child(ratio_pick(root, theme, "ratio-9-16", Ratio::Fixed(9.0, 16.0), Some("9:16"), original_aspect, ratio == Ratio::Fixed(9.0, 16.0)))
-                    .child(ratio_pick(root, theme, "ratio-4-5", Ratio::Fixed(4.0, 5.0), Some("4:5"), original_aspect, ratio == Ratio::Fixed(4.0, 5.0)))
-                    .child(ratio_pick(root, theme, "ratio-2-3", Ratio::Fixed(2.0, 3.0), Some("2:3"), original_aspect, ratio == Ratio::Fixed(2.0, 3.0))),
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-free",
+                        Ratio::Free,
+                        None,
+                        original_aspect,
+                        ratio == Ratio::Free,
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-original",
+                        Ratio::Original,
+                        None,
+                        original_aspect,
+                        ratio == Ratio::Original,
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-square",
+                        Ratio::Fixed(1.0, 1.0),
+                        Some("Square"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(1.0, 1.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-5-4",
+                        Ratio::Fixed(5.0, 4.0),
+                        Some("5:4"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(5.0, 4.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-4-3",
+                        Ratio::Fixed(4.0, 3.0),
+                        Some("4:3"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(4.0, 3.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-3-2",
+                        Ratio::Fixed(3.0, 2.0),
+                        Some("3:2"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(3.0, 2.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-16-9",
+                        Ratio::Fixed(16.0, 9.0),
+                        Some("16:9"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(16.0, 9.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-9-16",
+                        Ratio::Fixed(9.0, 16.0),
+                        Some("9:16"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(9.0, 16.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-4-5",
+                        Ratio::Fixed(4.0, 5.0),
+                        Some("4:5"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(4.0, 5.0),
+                    ))
+                    .child(ratio_pick(
+                        root,
+                        theme,
+                        "ratio-2-3",
+                        Ratio::Fixed(2.0, 3.0),
+                        Some("2:3"),
+                        original_aspect,
+                        ratio == Ratio::Fixed(2.0, 3.0),
+                    )),
             )
             .child(
                 div()
@@ -2800,28 +2876,24 @@ impl Viewer {
             )
             .child(div().flex_1())
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(
-                        div()
-                            .id("crop-reset")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_sm()
-                            .text_color(rgb(theme.text_muted))
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(rgb(theme.text)))
-                            .child("Reset")
-                            .on_click({
-                                let root = root.clone();
-                                move |_: &ClickEvent, _window, cx| {
-                                    root.update(cx, |viewer, cx| viewer.crop_reset(cx));
-                                }
-                            }),
-                    ),
+                div().flex().flex_row().justify_end().child(
+                    div()
+                        .id("crop-reset")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_sm()
+                        .text_color(rgb(theme.text_muted))
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(rgb(theme.text)))
+                        .child("Reset")
+                        .on_click({
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, cx| viewer.crop_reset(cx));
+                            }
+                        }),
+                ),
             )
     }
 
@@ -2829,55 +2901,54 @@ impl Viewer {
     fn render_save_button(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
         // Owned handle so the menu closures do not borrow the parameter.
         let root = root.clone();
-        div()
-            .child(
-                div()
-                    .id("save-button")
-                    .h(px(36.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(theme.accent))
-                    .text_color(rgb(theme.accent_text))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id("save-main")
-                            .px_3()
-                            .h(px(36.0))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_sm()
-                            .child("Save")
-                            .on_click({
-                                let root = root.clone();
-                                move |_: &ClickEvent, _window, cx| {
-                                    root.update(cx, |viewer, cx| viewer.save_crop(cx));
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("save-caret")
-                            .w(px(24.0))
-                            .h(px(36.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon_svg("chevron-down", theme.accent_text, 12.0))
-                            .on_click({
-                                let root = root.clone();
-                                move |_: &ClickEvent, _window, cx| {
-                                    root.update(cx, |viewer, cx| {
-                                        viewer.save_menu_open = !viewer.save_menu_open;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    ),
-            )
+        div().child(
+            div()
+                .id("save-button")
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .bg(rgb(theme.accent))
+                .text_color(rgb(theme.accent_text))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("save-main")
+                        .px_3()
+                        .h(px(36.0))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_sm()
+                        .child("Save")
+                        .on_click({
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .id("save-caret")
+                        .w(px(24.0))
+                        .h(px(36.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_svg("chevron-down", theme.accent_text, 12.0))
+                        .on_click({
+                            let root = root.clone();
+                            move |_: &ClickEvent, _window, cx| {
+                                root.update(cx, |viewer, cx| {
+                                    viewer.save_menu_open = !viewer.save_menu_open;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                ),
+        )
     }
 
     /// The Save dropdown. Painted at the content-row level (after the crop
@@ -2899,30 +2970,18 @@ impl Viewer {
             .border_1()
             .border_color(rgb(theme.card_border))
             .shadow_lg()
-            .child(menu_row(
-                theme,
-                "save",
-                "Overwrite original",
-                None,
-                {
-                    let root = root.clone();
-                    move |_window, cx| {
-                        root.update(cx, |viewer, cx| viewer.save_crop(cx));
-                    }
-                },
-            ))
-            .child(menu_row(
-                theme,
-                "copy",
-                "Save as…",
-                None,
-                {
-                    let root = root.clone();
-                    move |_window, cx| {
-                        root.update(cx, |viewer, cx| viewer.save_crop_as(cx));
-                    }
-                },
-            ))
+            .child(menu_row(theme, "save", "Overwrite original", None, {
+                let root = root.clone();
+                move |_window, cx| {
+                    root.update(cx, |viewer, cx| viewer.save_crop(cx));
+                }
+            }))
+            .child(menu_row(theme, "copy", "Save as…", None, {
+                let root = root.clone();
+                move |_window, cx| {
+                    root.update(cx, |viewer, cx| viewer.save_crop_as(cx));
+                }
+            }))
     }
 
     fn render_loading(&self) -> impl IntoElement {
@@ -2932,17 +2991,13 @@ impl Viewer {
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .w(px(180.0))
-                    .h(px(6.0))
-                    .rounded_full()
-                    .with_animation(
-                        "rustyview-loading",
-                        gpui::Animation::new(Duration::from_secs(2))
-                            .repeat()
-                            .with_easing(gpui::pulsating_between(0.1, 0.5)),
-                        |this, delta| this.bg(gpui::white().opacity(delta)),
-                    ),
+                div().w(px(180.0)).h(px(6.0)).rounded_full().with_animation(
+                    "rustyview-loading",
+                    gpui::Animation::new(Duration::from_secs(2))
+                        .repeat()
+                        .with_easing(gpui::pulsating_between(0.1, 0.5)),
+                    |this, delta| this.bg(gpui::white().opacity(delta)),
+                ),
             )
     }
 
@@ -3003,10 +3058,7 @@ impl Viewer {
         } else {
             format
         };
-        let dpi = self
-            .info
-            .as_ref()
-            .and_then(|info| info.dpi.clone());
+        let dpi = self.info.as_ref().and_then(|info| info.dpi.clone());
         let file_size = self
             .info
             .as_ref()
@@ -3034,8 +3086,7 @@ impl Viewer {
         let max_offset = self.info_scroll.max_offset().y.as_f32();
         let viewport = self.info_scroll.bounds().size.height.as_f32();
         let thumb = (max_offset > 1.0 && viewport > 0.0 && self.info_bar_hover).then(|| {
-            let thumb_h =
-                (viewport * viewport / (viewport + max_offset)).clamp(28.0, viewport);
+            let thumb_h = (viewport * viewport / (viewport + max_offset)).clamp(28.0, viewport);
             // Scroll offsets are negative (0 at top, -max at bottom).
             let scrolled = -self.info_scroll.offset().y.as_f32();
             let thumb_top = (scrolled / max_offset) * (viewport - thumb_h);
@@ -3135,12 +3186,14 @@ impl Viewer {
                         this.child(card)
                     })
                     .when(self.library.is_none(), |this| {
-                        this.child(info_card(theme).child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(theme.text_muted))
-                                .child("Open a folder with Ctrl+O to browse images."),
-                        ))
+                        this.child(
+                            info_card(theme).child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child("Open a folder with Ctrl+O to browse images."),
+                            ),
+                        )
                     }),
             )
             .when_some(thumb, |this, (top, height)| {
@@ -3206,7 +3259,11 @@ fn icon_button(
         })
         .child(icon_svg(
             icon,
-            if disabled { theme.text_faint } else { theme.text },
+            if disabled {
+                theme.text_faint
+            } else {
+                theme.text
+            },
             icon_size,
         ))
         .when(!disabled, move |style| {
@@ -3223,11 +3280,7 @@ struct TooltipLabel {
 }
 
 impl Render for TooltipLabel {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px_2()
             .py_1()
@@ -3277,16 +3330,23 @@ fn ratio_pick(
     };
     let dashed = ratio == Ratio::Free;
     let label = label.map(ToString::to_string);
-    panel_button(root, theme, id, selected, move |root, cx| {
-        root.update(cx, |viewer, cx| viewer.crop_set_ratio(cx, ratio));
-    }, {
-        let mut row = div().flex().items_center().gap_2();
-        row = row.child(frame_icon(aspect, theme.text, 18.0, dashed));
-        if let Some(label) = label {
-            row = row.child(div().text_sm().child(label));
-        }
-        row
-    })
+    panel_button(
+        root,
+        theme,
+        id,
+        selected,
+        move |root, cx| {
+            root.update(cx, |viewer, cx| viewer.crop_set_ratio(cx, ratio));
+        },
+        {
+            let mut row = div().flex().items_center().gap_2();
+            row = row.child(frame_icon(aspect, theme.text, 18.0, dashed));
+            if let Some(label) = label {
+                row = row.child(div().text_sm().child(label));
+            }
+            row
+        },
+    )
 }
 
 /// Wide button of the crop panel; `content` is centred inside.
@@ -3309,7 +3369,11 @@ fn panel_button(
         .gap_2()
         .px_2()
         .rounded_md()
-        .bg(rgb(if selected { theme.active } else { theme.card_bg }))
+        .bg(rgb(if selected {
+            theme.active
+        } else {
+            theme.card_bg
+        }))
         .border_1()
         .border_color(rgb(theme.card_border))
         .cursor_pointer()
@@ -3380,10 +3444,16 @@ fn menu_item(
     action: MenuAction,
 ) -> impl IntoElement {
     let root = root.clone();
-    menu_row(theme, icon, label, shortcut, move |window, cx| match action {
-        MenuAction::Fullscreen => window.toggle_fullscreen(),
-        _ => root.update(cx, |viewer, cx| viewer.menu_action(action, cx)),
-    })
+    menu_row(
+        theme,
+        icon,
+        label,
+        shortcut,
+        move |window, cx| match action {
+            MenuAction::Fullscreen => window.toggle_fullscreen(),
+            _ => root.update(cx, |viewer, cx| viewer.menu_action(action, cx)),
+        },
+    )
 }
 
 fn zoom_item(
@@ -3425,7 +3495,12 @@ fn menu_row(
         .child(icon_svg(icon, theme.text, MENU_ICON))
         .child(div().flex_1().text_sm().child(label.to_string()))
         .when_some(shortcut, |this, shortcut| {
-            this.child(div().text_sm().text_color(rgb(theme.text_muted)).child(shortcut.to_string()))
+            this.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme.text_muted))
+                    .child(shortcut.to_string()),
+            )
         })
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
 }
@@ -3545,7 +3620,12 @@ fn render_shortcut_table(theme: &Theme) -> impl IntoElement {
                 .justify_between()
                 .gap_2()
                 .child(div().text_sm().child(keys))
-                .child(div().text_sm().text_color(rgb(theme.text_muted)).child(action))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme.text_muted))
+                        .child(action),
+                )
         }))
 }
 
@@ -3554,9 +3634,11 @@ fn render_about(theme: &Theme) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div()
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(format!("Rustyview {}", env!("CARGO_PKG_VERSION"))))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(format!("Rustyview {}", env!("CARGO_PKG_VERSION"))),
+        )
         .child(
             div()
                 .text_sm()
@@ -3615,7 +3697,7 @@ fn pan_for_anchor(g: &AnchorGeometry) -> gpui::Point<gpui::Pixels> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnchorGeometry, pan_for_anchor};
+    use super::{pan_for_anchor, AnchorGeometry};
 
     #[test]
     fn anchor_stays_fixed_across_zoom() {
@@ -3632,9 +3714,7 @@ mod tests {
             anchor_y: 213.0,
         };
 
-        for &(old_level, new_level) in
-            &[(1.0, 2.0), (0.5, 3.7), (4.0, 4.0 / 3.0), (2.0, 0.3)]
-        {
+        for &(old_level, new_level) in &[(1.0, 2.0), (0.5, 3.7), (4.0, 4.0 / 3.0), (2.0, 0.3)] {
             let g = AnchorGeometry {
                 old_level,
                 new_level,
@@ -3645,13 +3725,14 @@ mod tests {
             // Image-space point under the anchor before the zoom ...
             let left = (g.canvas_w - g.image_w * old_level) / 2.0 + g.pan_x;
             let top = (g.canvas_h - g.image_h * old_level) / 2.0 + g.pan_y;
-            let (ux, uy) = ((g.anchor_x - left) / old_level, (g.anchor_y - top) / old_level);
+            let (ux, uy) = (
+                (g.anchor_x - left) / old_level,
+                (g.anchor_y - top) / old_level,
+            );
 
             // ... is still under the anchor afterwards.
-            let left =
-                (g.canvas_w - g.image_w * new_level) / 2.0 + new_pan.x.as_f32();
-            let top =
-                (g.canvas_h - g.image_h * new_level) / 2.0 + new_pan.y.as_f32();
+            let left = (g.canvas_w - g.image_w * new_level) / 2.0 + new_pan.x.as_f32();
+            let top = (g.canvas_h - g.image_h * new_level) / 2.0 + new_pan.y.as_f32();
             assert!(
                 ((g.anchor_x - left) / new_level - ux).abs() < 1e-3,
                 "anchor x drifted for {old_level} -> {new_level}"

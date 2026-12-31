@@ -11,11 +11,11 @@ use std::path::Path;
 
 use anyhow::Context;
 use image::{
-    AnimationDecoder, Frame, ImageFormat, RgbaImage, imageops,
     codecs::{
         gif::{GifDecoder, GifEncoder, Repeat},
         ico::{IcoEncoder, IcoFrame},
     },
+    imageops, AnimationDecoder, Frame, ImageFormat, RgbaImage,
 };
 
 /// Smallest allowed crop rectangle side, in image pixels.
@@ -219,14 +219,27 @@ fn anchored_rect(
     base: (f32, f32),
 ) -> CropRect {
     let (bw, bh) = base;
-    let avail_w = if signs.0 > 0.0 { bw - anchor.0 } else { anchor.0 };
-    let avail_h = if signs.1 > 0.0 { bh - anchor.1 } else { anchor.1 };
+    let avail_w = if signs.0 > 0.0 {
+        bw - anchor.0
+    } else {
+        anchor.0
+    };
+    let avail_h = if signs.1 > 0.0 {
+        bh - anchor.1
+    } else {
+        anchor.1
+    };
     let scale = (avail_w / w).min(avail_h / h).min(1.0);
     w = (w * scale).max(MIN_SIDE.min(avail_w));
     h = (h * scale).max(MIN_SIDE.min(avail_h));
     let x = anchor.0 + signs.0 * w;
     let y = anchor.1 + signs.1 * h;
-    CropRect::new(anchor.0.min(x), anchor.1.min(y), anchor.0.max(x), anchor.1.max(y))
+    CropRect::new(
+        anchor.0.min(x),
+        anchor.1.min(y),
+        anchor.0.max(x),
+        anchor.1.max(y),
+    )
 }
 
 /// A rectangle drawn from `start` to `current`, optionally locked to `ratio`.
@@ -438,7 +451,9 @@ pub fn edited_gif_frames(path: &Path, state: &CropState) -> anyhow::Result<Vec<F
     } else {
         // Non-animated source: bake in EXIF orientation like the still path.
         let image = reader.decode()?.to_rgba8();
-        vec![Frame::new(crate::decode::orient_buffer(path, format, image))]
+        vec![Frame::new(crate::decode::orient_buffer(
+            path, format, image,
+        ))]
     };
     if frames.is_empty() {
         anyhow::bail!("{} has no image frames", path.display());
@@ -461,8 +476,8 @@ pub fn edited_gif_frames(path: &Path, state: &CropState) -> anyhow::Result<Vec<F
 /// Write `frames` as a GIF. More than one frame loops forever; every frame
 /// keeps its own delay.
 pub fn save_gif_frames(path: &Path, frames: &[Frame]) -> anyhow::Result<()> {
-    let file = std::fs::File::create(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
+    let file =
+        std::fs::File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
     let mut writer = std::io::BufWriter::new(file);
     let mut encoder = GifEncoder::new(&mut writer);
     if frames.len() > 1 {
@@ -525,8 +540,8 @@ pub fn save_image(path: &Path, image: &RgbaImage) -> anyhow::Result<()> {
     if !ENCODABLE.contains(&ext.as_str()) {
         anyhow::bail!("cannot write .{ext} files");
     }
-    let file = std::fs::File::create(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
+    let file =
+        std::fs::File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
     let mut writer = std::io::BufWriter::new(file);
     if matches!(ext.as_str(), "jpg" | "jpeg" | "jfif") {
         use image::ImageEncoder;
@@ -827,7 +842,7 @@ mod tests {
     /// centres tolerate codec drift), JPEG 2000 is lossless (exact).
     #[test]
     fn save_image_roundtrips_heic_and_jpeg2000() {
-        use crate::decode::{DecodeRequest, decode_flat};
+        use crate::decode::{decode_flat, DecodeRequest};
         let dir = std::env::temp_dir().join(format!("rustyview-codec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 

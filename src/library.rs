@@ -9,9 +9,9 @@ use gpui::SharedString;
 /// gamut-avif, JPEG XL by the pure-Rust jxl decoder, PSD by the psd crate,
 /// HEIC/HEIF by heic-rs and JPEG 2000 by oxideav-jpeg2000.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "jfif", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga",
-    "pnm", "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd", "dds", "heic",
-    "heif", "jp2", "j2k", "j2c", "jph", "jpf", "jpc", "exr",
+    "jpg", "jpeg", "jfif", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm",
+    "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd", "dds", "heic", "heif", "jp2",
+    "j2k", "j2c", "jph", "jpf", "jpc", "exr",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -19,8 +19,7 @@ pub fn is_image_path(path: &Path) -> bool {
         return false;
     };
     let ext = ext.to_ascii_lowercase();
-    IMAGE_EXTENSIONS.contains(&ext.as_str())
-        || RAW_EXTENSIONS.contains(&ext.as_str())
+    IMAGE_EXTENSIONS.contains(&ext.as_str()) || RAW_EXTENSIONS.contains(&ext.as_str())
 }
 
 pub fn is_svg(path: &Path) -> bool {
@@ -50,9 +49,7 @@ pub fn is_psd(path: &Path) -> bool {
 pub fn is_heic(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
-        })
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif"))
 }
 
 /// JPEG XL animations need an explicit branch in the decode path: the
@@ -136,11 +133,7 @@ pub struct Library {
 impl Library {
     /// Read `folder` and collect every image file, sorted by name.
     pub fn scan(folder: PathBuf) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            folder.is_dir(),
-            "{} is not a directory",
-            folder.display()
-        );
+        anyhow::ensure!(folder.is_dir(), "{} is not a directory", folder.display());
 
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(&folder)? {
@@ -290,7 +283,10 @@ fn svg_dimensions(path: &Path) -> Option<(u32, u32)> {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
     }
-    Some((width.round().max(1.0) as u32, height.round().max(1.0) as u32))
+    Some((
+        width.round().max(1.0) as u32,
+        height.round().max(1.0) as u32,
+    ))
 }
 
 /// Human-facing format name for the info panel, e.g. "JPEG" for `.jpg`.
@@ -375,7 +371,10 @@ mod tests {
         let path = write_svg("c.svg", " viewBox=\"10 20 300 150\"");
         assert_eq!(svg_dimensions(&path), Some((300, 150)));
         // Relative sizes are useless without a viewport; viewBox wins.
-        let path = write_svg("d.svg", " width=\"50%\" height=\"50%\" viewBox=\"0 0 80 40\"");
+        let path = write_svg(
+            "d.svg",
+            " width=\"50%\" height=\"50%\" viewBox=\"0 0 80 40\"",
+        );
         assert_eq!(svg_dimensions(&path), Some((80, 40)));
     }
 
@@ -425,7 +424,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["sample.avif", "sample.jxl"] {
             std::fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name),
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("testdata")
+                    .join(name),
                 dir.join(name),
             )
             .unwrap();

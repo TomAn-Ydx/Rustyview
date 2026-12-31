@@ -91,12 +91,14 @@ impl XdgDirs {
         let data_home = non_empty("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"));
-        let data_dirs = non_empty("XDG_DATA_DIRS").map(|v| split(&v)).unwrap_or_else(|| {
-            vec![
-                PathBuf::from("/usr/local/share"),
-                PathBuf::from("/usr/share"),
-            ]
-        });
+        let data_dirs = non_empty("XDG_DATA_DIRS")
+            .map(|v| split(&v))
+            .unwrap_or_else(|| {
+                vec![
+                    PathBuf::from("/usr/local/share"),
+                    PathBuf::from("/usr/share"),
+                ]
+            });
         let config_home = non_empty("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"));
@@ -214,7 +216,10 @@ pub fn apps_for_mime(mime: &str, dirs: &XdgDirs) -> Vec<AppEntry> {
         .into_iter()
         .map(|i| {
             let mut entry = candidates[i].entry.clone();
-            entry.icon_file = entry.icon.as_deref().and_then(|icon| resolver.resolve(icon));
+            entry.icon_file = entry
+                .icon
+                .as_deref()
+                .and_then(|icon| resolver.resolve(icon));
             entry
         })
         .collect()
@@ -284,12 +289,7 @@ fn applications_dirs(dirs: &XdgDirs) -> Vec<PathBuf> {
 /// Recursively list `*.desktop` files under `dir` as (desktop file ID, path),
 /// where the ID is the path relative to the applications directory with '/'
 /// replaced by '-' (per the Desktop Entry spec).
-fn collect_desktop_files(
-    dir: &Path,
-    base: &Path,
-    depth: usize,
-    out: &mut Vec<(String, PathBuf)>,
-) {
+fn collect_desktop_files(dir: &Path, base: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     if depth > 4 {
         return;
     }
@@ -464,7 +464,11 @@ fn displayable(fields: &DesktopFields, current_desktop: &[String]) -> bool {
     if fields.names.get("").is_none_or(|name| name.is_empty()) {
         return false;
     }
-    let Some(exec) = fields.exec.as_deref().filter(|exec| !exec.trim().is_empty()) else {
+    let Some(exec) = fields
+        .exec
+        .as_deref()
+        .filter(|exec| !exec.trim().is_empty())
+    else {
         return false;
     };
     if !has_file_field_code(exec) {
@@ -667,7 +671,9 @@ impl IconResolver {
         // Theme icon names normally have no extension, but some entries
         // include `.png` / `.svg`.
         let (name, explicit_ext) = match icon.rsplit_once('.') {
-            Some((stem, ext)) if ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("svg") => {
+            Some((stem, ext))
+                if ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("svg") =>
+            {
                 (stem, Some(ext.to_ascii_lowercase()))
             }
             _ => (icon, None),
@@ -812,7 +818,11 @@ fn best_icon_in_theme(theme_dir: &Path, name: &str, explicit_ext: Option<&str>) 
             }
             let size_label = entry.file_name().to_string_lossy().to_string();
             for ext in extensions {
-                consider(entry.path().join(format!("{name}.{ext}")), &size_label, ext == "svg");
+                consider(
+                    entry.path().join(format!("{name}.{ext}")),
+                    &size_label,
+                    ext == "svg",
+                );
             }
         }
     }
@@ -829,7 +839,11 @@ fn best_icon_in_theme(theme_dir: &Path, name: &str, explicit_ext: Option<&str>) 
             }
             let size_label = entry.file_name().to_string_lossy().to_string();
             for ext in extensions {
-                consider(apps.join(format!("{name}.{ext}")), &size_label, ext == "svg");
+                consider(
+                    apps.join(format!("{name}.{ext}")),
+                    &size_label,
+                    ext == "svg",
+                );
             }
         }
     }
@@ -1073,7 +1087,10 @@ mod tests {
     fn mime_types_cover_image_and_raw_extensions() {
         assert_eq!(mime_type_for(Path::new("photo.JPG")), Some("image/jpeg"));
         assert_eq!(mime_type_for(Path::new("icon.svg")), Some("image/svg+xml"));
-        assert_eq!(mime_type_for(Path::new("a.pbm")), Some("image/x-portable-bitmap"));
+        assert_eq!(
+            mime_type_for(Path::new("a.pbm")),
+            Some("image/x-portable-bitmap")
+        );
         assert_eq!(mime_type_for(Path::new("a.cr2")), Some("image/x-canon-cr2"));
         assert_eq!(mime_type_for(Path::new("a.arw")), Some("image/x-sony-arw"));
         assert_eq!(mime_type_for(Path::new("a.txt")), None);
@@ -1096,12 +1113,29 @@ mod tests {
         let argv = expand_exec(r#"my-app --open %f --title "%c" %i %%"#, &entry, file);
         assert_eq!(
             argv,
-            vec!["my-app", "--open", "/tmp/photo 1.jpg", "--title", "My App", "--icon", "my-app", "%"]
+            vec![
+                "my-app",
+                "--open",
+                "/tmp/photo 1.jpg",
+                "--title",
+                "My App",
+                "--icon",
+                "my-app",
+                "%"
+            ]
         );
 
         // Quoted executable path with a space; %F and %U still resolve.
         let argv = expand_exec(r#""/opt/my app/bin" --all %F %d %U"#, &entry, file);
-        assert_eq!(argv, vec!["/opt/my app/bin", "--all", "/tmp/photo 1.jpg", "/tmp/photo 1.jpg"]);
+        assert_eq!(
+            argv,
+            vec![
+                "/opt/my app/bin",
+                "--all",
+                "/tmp/photo 1.jpg",
+                "/tmp/photo 1.jpg"
+            ]
+        );
 
         // %k expands to the desktop file; no file code means no path appended.
         let argv = expand_exec("my-app %k", &entry, file);
@@ -1112,9 +1146,8 @@ mod tests {
     #[test]
     fn only_entries_that_accept_files_are_displayable() {
         let parse = |body: &str| parse_desktop(body);
-        let files = |exec: &str| {
-            format!("[Desktop Entry]\nType=Application\nName=App\nExec={exec}\n")
-        };
+        let files =
+            |exec: &str| format!("[Desktop Entry]\nType=Application\nName=App\nExec={exec}\n");
         assert!(displayable(&parse(&files("app %f")), &[]));
         assert!(displayable(&parse(&files("app %U")), &[]));
         assert!(!displayable(&parse(&files("app")), &[]), "no file code");
@@ -1274,7 +1307,10 @@ mod tests {
         let marker = root.0.join("argv.txt");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", marker.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                marker.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1296,7 +1332,10 @@ mod tests {
             if let Ok(text) = std::fs::read_to_string(&marker) {
                 break text;
             }
-            assert!(std::time::Instant::now() < deadline, "helper script never ran");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "helper script never ran"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(written, format!("--file={}\n", file.display()));

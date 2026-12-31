@@ -143,9 +143,7 @@ fn add_exif_fields(exif: &exif::Exif, fields: &mut Vec<(String, String)>) {
             Tag::ExposureProgram => push("Exposure program", exposure_program(&field.value)),
             Tag::Flash => push("Flash", flash(&field.value)),
             Tag::FocalLength => push("Focal length", millimeters(&field.value)),
-            Tag::FocalLengthIn35mmFilm => {
-                push("35 mm equiv.", millimeters(&field.value))
-            }
+            Tag::FocalLengthIn35mmFilm => push("35 mm equiv.", millimeters(&field.value)),
             Tag::MeteringMode => push("Metering", metering_mode(&field.value)),
             Tag::WhiteBalance => push("White balance", white_balance(&field.value)),
             Tag::SensingMethod => push("Sensor", sensing_method(&field.value)),

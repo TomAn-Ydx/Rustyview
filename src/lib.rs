@@ -21,11 +21,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{
-    App, Bounds, Entity, KeyBinding, QuitMode, SharedString, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
-};
 use gpui::prelude::*;
+use gpui::{
+    actions, px, size, App, Bounds, Entity, KeyBinding, QuitMode, SharedString, TitlebarOptions,
+    WindowBounds, WindowOptions,
+};
 use gpui_platform::application;
 use viewer::Viewer;
 
@@ -91,7 +91,12 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, ZoomActualSize, zoom_actual);
         forward_action!(&self.root_view, cx, ZoomFit, zoom_fit);
         forward_action!(&self.root_view, cx, RotateClockwise, rotate_clockwise);
-        forward_action!(&self.root_view, cx, RotateCounterClockwise, rotate_counter_clockwise);
+        forward_action!(
+            &self.root_view,
+            cx,
+            RotateCounterClockwise,
+            rotate_counter_clockwise
+        );
         forward_action!(&self.root_view, cx, FlipHorizontal, toggle_flip);
         forward_action!(&self.root_view, cx, CopyImage, copy_image);
         forward_action!(&self.root_view, cx, SetWallpaper, set_as_wallpaper);
