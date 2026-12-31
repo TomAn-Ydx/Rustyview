@@ -130,7 +130,6 @@ instead.
 - AVIF / JPEG-XL decoding, animated WebP
 - Honoring EXIF orientation on display
 - On-disk thumbnail cache (thumbnails are re-decoded per session)
-- File operations: rename, move, copy between folders
 - Editing: set as wallpaper
 - Natural (numeric-aware) filename sorting
 
