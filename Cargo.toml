@@ -38,6 +38,9 @@ rawler = "0.8.0"
 gamut-avif = "3.0"
 gamut-core = "4.0"
 jxl-image-rs-integration = "0.8"
+# file:// URI encoding for "set as wallpaper"; already in the tree via
+# other deps, so this adds no new compiles.
+url = "2.5"
 
 [profile.release]
 lto = "thin"

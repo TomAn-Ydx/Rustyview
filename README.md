@@ -52,6 +52,11 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   entries and `mimeapps.list` (user overrides, defaults, added/removed
   associations), each with its icon from the desktop's icon theme; clicking
   a row launches that app on the current file
+- **Set as wallpaper** — pushes the current image to KDE Plasma's
+  `org.kde.PlasmaShell.setWallpaper` D-Bus interface; the call merges
+  keys, so fill mode and slideshow settings are preserved. Works from the
+  native packages and the Flatpak (the runtime ships `gdbus`); on other
+  desktops a toast explains that KDE Plasma is required
 - **Light and dark themes** — toggle with the sun/moon button
 - **Remembered preferences** — theme and info-panel state persist in
   `~/.config/rustyview/settings.json` between launches
@@ -138,10 +143,11 @@ instead.
 | `src/settings.rs` | persisted preferences (`~/.config/rustyview/settings.json`) |
 | `src/icons.rs` | inline SVG icon set, tinted per theme |
 | `src/trash.rs` | FreeDesktop trash move/restore (for the Undo toast) |
+| `src/wallpaper.rs` | KDE Plasma wallpaper via the `setWallpaper` D-Bus method (spawns `gdbus`) |
 
-## Roadmap (viewer and editing features not yet implemented)
+## Roadmap
 
-- Editing: set as wallpaper
+All 0.2 items are done — nothing planned for now.
 
 ## License
 

@@ -24,6 +24,7 @@ use crate::open_with;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::trash::{self, TrashRecord};
+use crate::wallpaper;
 
 const TOOLBAR_HEIGHT: f32 = 44.0;
 const INFO_PANEL_WIDTH: f32 = 300.0;
@@ -70,6 +71,7 @@ pub enum MenuAction {
     RotateRight,
     Flip,
     Copy,
+    SetAsWallpaper,
     Trash,
     Fullscreen,
     Shortcuts,
@@ -1166,6 +1168,44 @@ impl Viewer {
         .detach();
     }
 
+    /// Set the current image file as the KDE Plasma wallpaper.
+    ///
+    /// The original file on disk is what gets set — display rotation and
+    /// an unfinished crop are viewer-side only. On other desktops the
+    /// menu entry stays visible but explains via toast that KDE Plasma
+    /// is required.
+    pub fn set_as_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_open() || self.crop.is_some() {
+            return;
+        }
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        if !wallpaper::is_kde_plasma() {
+            self.show_toast(
+                "Setting the wallpaper needs KDE Plasma".into(),
+                None,
+                cx,
+            );
+            return;
+        }
+        let path = entry.path;
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { wallpaper::set_image(&path, 0) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match result {
+                Ok(()) => viewer.show_toast("Wallpaper set".into(), None, cx),
+                Err(err) => {
+                    log::error!("wallpaper failed: {err}");
+                    viewer.show_toast(format!("Could not set wallpaper: {err}").into(), None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Move the current image to the trash and advance to the next one.
     pub fn move_to_trash(&mut self, cx: &mut Context<Self>) {
         if self.dialog_open() || self.crop.is_some() {
@@ -1227,6 +1267,7 @@ impl Viewer {
             MenuAction::RotateRight => self.rotate_clockwise(cx),
             MenuAction::Flip => self.toggle_flip(cx),
             MenuAction::Copy => self.copy_image(cx),
+            MenuAction::SetAsWallpaper => self.set_as_wallpaper(cx),
             MenuAction::Trash => self.move_to_trash(cx),
             MenuAction::Shortcuts => self.open_dialog(Overlay::Shortcuts, cx),
             MenuAction::About => self.open_dialog(Overlay::About, cx),
@@ -2163,6 +2204,14 @@ impl Viewer {
                 "Copy",
                 Some("Ctrl+C"),
                 MenuAction::Copy,
+            ))
+            .child(menu_item(
+                root,
+                theme,
+                "image-landscape",
+                "Set as Wallpaper",
+                None,
+                MenuAction::SetAsWallpaper,
             ))
             .child(menu_item(
                 root,

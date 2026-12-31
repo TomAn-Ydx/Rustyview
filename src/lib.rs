@@ -15,6 +15,7 @@ pub mod settings;
 pub mod theme;
 pub mod trash;
 pub mod viewer;
+pub mod wallpaper;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -43,6 +44,7 @@ actions!(
         RotateCounterClockwise,
         FlipHorizontal,
         CopyImage,
+        SetWallpaper,
         MoveToTrash,
         Fullscreen,
         ToggleSlideshow,
@@ -92,6 +94,7 @@ impl RustyviewApp {
         forward_action!(&self.root_view, cx, RotateCounterClockwise, rotate_counter_clockwise);
         forward_action!(&self.root_view, cx, FlipHorizontal, toggle_flip);
         forward_action!(&self.root_view, cx, CopyImage, copy_image);
+        forward_action!(&self.root_view, cx, SetWallpaper, set_as_wallpaper);
         forward_action!(&self.root_view, cx, MoveToTrash, move_to_trash);
         forward_action!(&self.root_view, cx, Fullscreen, toggle_fullscreen);
         forward_action!(&self.root_view, cx, ToggleSlideshow, toggle_slideshow);
