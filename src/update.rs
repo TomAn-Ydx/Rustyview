@@ -11,7 +11,9 @@
 //! The update itself depends on how Rustyview was installed:
 //!
 //! * **Flatpak** (`FLATPAK_ID` set): `flatpak update --noninteractive`, on
-//!   whichever installation actually holds the app.
+//!   whichever installation actually holds the app. Inside the sandbox the
+//!   host's flatpak runs through `flatpak-spawn --host` (the manifest
+//!   grants `--talk-name=org.freedesktop.Flatpak` for this).
 //! * **Native packages**: the release asset matching the system's package
 //!   manager (`.deb` / `.rpm` / `.pkg.tar.zst`) is downloaded to a temp
 //!   directory with curl, then installed through `pkexec` + that package
@@ -303,12 +305,14 @@ pub fn perform_update(release: &LatestRelease, method: &InstallMethod) -> Result
     }
 }
 
-/// Whether `id` is present in a flatpak installation (`--user`/`--system`).
-fn flatpak_installed_in(scope: &str, id: &str) -> bool {
-    let Ok(output) = Command::new("flatpak")
-        .args(["list", scope, "--app", "--columns=application"])
-        .output()
-    else {
+/// Whether `id` is present in a flatpak installation (`--user`/`--system`),
+/// asked through the same command shape [`flatpak_update`] will use.
+fn flatpak_installed_in(program: &str, prefix: &[&str], scope: &str, id: &str) -> bool {
+    let args = prefix
+        .iter()
+        .copied()
+        .chain(["list", scope, "--app", "--columns=application"]);
+    let Ok(output) = Command::new(program).args(args).output() else {
         return false;
     };
     String::from_utf8_lossy(&output.stdout)
@@ -319,16 +323,36 @@ fn flatpak_installed_in(scope: &str, id: &str) -> bool {
 /// `flatpak update` defaults to the system installation, and a user and a
 /// system install of the same app are different refs — update whichever
 /// installation actually holds the app.
+///
+/// Inside the Flatpak sandbox there is no `flatpak` CLI, so the host's
+/// runs through `flatpak-spawn --host` — the manifest grants
+/// `--talk-name=org.freedesktop.Flatpak` for exactly this. Outside the
+/// sandbox, `flatpak` runs directly.
 fn flatpak_update(id: &str) -> Result<String, String> {
-    let scope = if flatpak_installed_in("--user", id) {
+    let inside_sandbox = std::env::var_os("FLATPAK_ID").is_some();
+    let (program, prefix): (&str, Vec<&str>) = if inside_sandbox {
+        ("flatpak-spawn", vec!["--host", "flatpak"])
+    } else {
+        ("flatpak", Vec::new())
+    };
+    let scope = if flatpak_installed_in(program, &prefix, "--user", id) {
         "--user"
     } else {
         "--system"
     };
-    let status = Command::new("flatpak")
-        .args(["update", "--noninteractive", scope, id])
-        .status()
-        .map_err(|err| format!("cannot run flatpak: {err}"))?;
+    let mut args = prefix;
+    args.push("update");
+    args.push("--noninteractive");
+    args.push(scope);
+    args.push(id);
+    let status =
+        Command::new(program)
+            .args(&args)
+            .status()
+            .map_err(|err| match inside_sandbox {
+                true => format!("cannot reach the host flatpak ({err}) — run: flatpak update {id}"),
+                false => format!("cannot run flatpak: {err}"),
+            })?;
     if status.success() {
         Ok(INSTALLED_MESSAGE.to_string())
     } else {
