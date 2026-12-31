@@ -87,7 +87,7 @@ impl Library {
             });
         }
 
-        entries.sort_by(|a, b| cmp_ignore_case(&a.file_name, &b.file_name));
+        entries.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
         Ok(Self { folder, entries })
     }
 
@@ -96,11 +96,50 @@ impl Library {
     }
 }
 
-/// Case-insensitive byte comparison, without per-comparison allocations.
-fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    a.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+/// Case-insensitive, numeric-aware ("natural") comparison: runs of ASCII
+/// digits are compared by their numeric value, so `img2.jpg` sorts before
+/// `img10.jpg` (plain byte order would sort it after, since "1" < "2").
+/// Everything else compares case-insensitively, as a flat byte comparison did.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a = a.chars().peekable();
+    let mut b = b.chars().peekable();
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ca), Some(cb)) => {
+                if ca.is_ascii_digit() && cb.is_ascii_digit() {
+                    // Consume both digit runs and compare them by value.
+                    let mut run_a = String::new();
+                    let mut run_b = String::new();
+                    while a.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        run_a.push(a.next().unwrap());
+                    }
+                    while b.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        run_b.push(b.next().unwrap());
+                    }
+                    // Strip leading zeros; the longer run is then the larger
+                    // number, and equal-length runs compare lexicographically.
+                    let ta = run_a.trim_start_matches('0');
+                    let tb = run_b.trim_start_matches('0');
+                    let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                    // Numerically equal ("007" vs "7"): keep scanning.
+                } else {
+                    let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                    a.next();
+                    b.next();
+                }
+            }
+        }
+    }
 }
 
 /// Intrinsic size of an SVG, in pixels, for the sidebar before anything is
@@ -193,6 +232,37 @@ pub fn format_label(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn natural_sort_orders_numbers_numerically() {
+        let mut names = vec!["img10.jpg", "img2.jpg", "img1.jpg", "img20.jpg", "img1.jpg"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            vec!["img1.jpg", "img1.jpg", "img2.jpg", "img10.jpg", "img20.jpg"]
+        );
+    }
+
+    #[test]
+    fn natural_sort_is_case_insensitive() {
+        let mut names = vec!["Banana.jpg", "apple.jpg", "Cherry.jpg"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, vec!["apple.jpg", "Banana.jpg", "Cherry.jpg"]);
+    }
+
+    #[test]
+    fn natural_cmp_ordering_cases() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        assert_eq!(natural_cmp("img2.jpg", "img10.jpg"), Less);
+        assert_eq!(natural_cmp("img10.jpg", "img2.jpg"), Greater);
+        assert_eq!(natural_cmp("img007.jpg", "img7.jpg"), Equal);
+        assert_eq!(natural_cmp("a", "a1"), Less);
+        assert_eq!(natural_cmp("a1", "ab"), Less);
+        assert_eq!(natural_cmp("", "a"), Less);
+        assert_eq!(natural_cmp("a", "a"), Equal);
+        assert_eq!(natural_cmp("scan 2", "scan 10"), Less);
+        assert_eq!(natural_cmp("x2y10", "x2y9"), Greater);
+    }
 
     fn write_svg(name: &str, body: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("rustyview-svgdim-{}", std::process::id()));

@@ -1,6 +1,6 @@
 [package]
 name = "rustyview"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A pure-Rust image viewer inspired by the GNOME Image Viewer, built on gpui"
 license = "Apache-2.0"
