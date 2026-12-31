@@ -108,17 +108,17 @@ runtime, which Flatpak fetches automatically if missing.
   animated), GIF (animated),
   AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
   TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, PSD (the flattened composite
-  Photoshop stores alongside the layers; view only), DDS, HEIC/HEIF and
-  JPEG 2000 (JP2/J2K/JPH; view only — HEIC and JPEG 2000 decoding are
-  pure Rust, but like every HEVC decoder HEIC carries no HEVC patent
-  licence) and OpenEXR (HDR; view only — shown with a clamp + sRGB
-  display transform, so highlights beyond the display range clip),
+  Photoshop stores alongside the layers; view only), DDS (view only),
+  HEIC/HEIF and JPEG 2000 (JP2/J2K/JPH; decoding is pure Rust, but like
+  every HEVC decoder HEIC carries no HEVC patent licence) and OpenEXR
+  (HDR; view only — shown with a clamp + sRGB display transform, so
+  highlights beyond the display range clip),
   SVG (static, rasterized with resvg, system fonts included) and camera RAW
   (CR2, CR3, NEF, NRW, ARW, SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via
   rawler — shows the embedded JPEG the camera stored, decoding the sensor
   data when none is; view only, RAW files are never written); crop-save
-  writes JPEG, PNG, WebP, BMP, TIFF, GIF (keeps the animation) and ICO
-  (capped at 256×256)
+  writes JPEG, PNG, WebP, BMP, TIFF, HEIC (quality 90), JPEG 2000
+  (lossless), GIF (keeps the animation) and ICO (capped at 256×256)
 
 ## Keyboard shortcuts
 

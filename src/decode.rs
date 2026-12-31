@@ -761,17 +761,16 @@ fn downscale(image: RgbaImage, max_dimension: u32) -> RgbaImage {
 /// Decode the first frame with rotation/flip applied, at full resolution.
 /// Used for clipboard export, where thumbnails and caching do not matter.
 pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
-    let mut buffer = if crate::library::is_raw(&request.path) {
-        // Same as the viewer: embedded JPEG when intact, else sensor decode.
-        raw_display(&request.path)?.to_rgba8()
-    } else if crate::library::is_svg(&request.path) {
-        render_svg(&request.path)?
-    } else {
-        let reader = ImageReader::open(&request.path)?;
-        let format = reader.format();
-        let image = reader.decode()?.to_rgba8();
-        orient_buffer(&request.path, format, image)
-    };
+    // Route through base_frames so every supported format works here
+    // exactly as in the viewer — RAW, SVG, AVIF, PSD, HEIC, JPEG 2000 and
+    // EXR included. An animation contributes its first frame, which is
+    // what a clipboard image should be.
+    let frames = base_frames(&request.path)?;
+    let mut buffer = frames
+        .first()
+        .context("image has no frames")?
+        .buffer()
+        .clone();
     buffer = rotate(&buffer, request.rotation);
     if request.flip_horizontal {
         buffer = imageops::flip_horizontal(&buffer);

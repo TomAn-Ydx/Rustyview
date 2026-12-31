@@ -370,7 +370,8 @@ impl CropRect {
 
 /// Formats we can both decode and encode, i.e. what crop mode accepts.
 const ENCODABLE: &[&str] = &[
-    "png", "jpg", "jpeg", "jfif", "webp", "bmp", "tif", "tiff", "gif", "ico",
+    "png", "jpg", "jpeg", "jfif", "webp", "bmp", "tif", "tiff", "gif", "ico", "heic", "heif",
+    "jp2", "j2k", "j2c",
 ];
 
 pub fn is_encodable(path: &Path) -> bool {
@@ -508,10 +509,14 @@ pub fn save_edited(
 }
 
 /// Write `image` to `path`, picking the encoder from the extension. JPEG
-/// gets quality 90; ICO is capped at its 256×256 entry limit; GIF writes a
+/// and HEIC get quality 90; JPEG 2000 is written **losslessly** (the 5-3
+/// reversible kernel — a crop-save should not silently degrade, and on
+/// test images lossless 5-3 came out smaller than every 9-7 lossy
+/// variant); ICO is capped at its 256×256 entry limit; GIF writes a
 /// single still frame; anything else is rejected rather than silently
 /// encoded as PNG under the wrong name.
 pub fn save_image(path: &Path, image: &RgbaImage) -> anyhow::Result<()> {
+    use std::io::Write;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -532,6 +537,28 @@ pub fn save_image(path: &Path, image: &RgbaImage) -> anyhow::Result<()> {
             image.height(),
             image::ColorType::Rgba8.into(),
         )?;
+    } else if matches!(ext.as_str(), "heic" | "heif") {
+        // The pure-Rust encoder codes alpha as an auxiliary item when any
+        // pixel is not fully opaque.
+        let heic = heic_rs::Image {
+            data: image.as_raw().clone(),
+            width: image.width(),
+            height: image.height(),
+            layout: heic_rs::PixelLayout::Rgba8,
+        };
+        let bytes = heic_rs::encode(&heic, &heic_rs::EncodeOptions::lossy(90))
+            .map_err(|err| anyhow::anyhow!("HEIC encode failed: {err}"))?;
+        writer.write_all(&bytes)?;
+    } else if matches!(ext.as_str(), "jp2" | "j2k" | "j2c") {
+        let mut opts = oxideav_jpeg2000::EncodeOptions::new();
+        if matches!(ext.as_str(), "j2k" | "j2c") {
+            // Bare codestream instead of the JP2 file wrapper.
+            opts = opts.with_container(oxideav_jpeg2000::Container::J2k);
+        }
+        let bytes =
+            oxideav_jpeg2000::encode_rgba8(image.width(), image.height(), image.as_raw(), &opts)
+                .map_err(|err| anyhow::anyhow!("JPEG 2000 encode failed: {err}"))?;
+        writer.write_all(&bytes)?;
     } else if ext == "gif" {
         save_gif_frames(path, &[Frame::new(image.clone())])?;
     } else if ext == "ico" {
@@ -791,6 +818,68 @@ mod tests {
         let bogus = dir.join("photo.xyz");
         assert!(save_image(&bogus, &img).is_err());
         assert!(!bogus.exists());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Crop-save roundtrips through the new encoders and back through
+    /// rustyview's own decode path: HEIC is lossy (quality 90, quadrant
+    /// centres tolerate codec drift), JPEG 2000 is lossless (exact).
+    #[test]
+    fn save_image_roundtrips_heic_and_jpeg2000() {
+        use crate::decode::{DecodeRequest, decode_flat};
+        let dir = std::env::temp_dir().join(format!("rustyview-codec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 32x32 with four opaque colour quadrants.
+        let mut img = RgbaImage::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                let px = match (x < 16, y < 16) {
+                    (true, true) => image::Rgba([255, 0, 0, 255]),
+                    (false, true) => image::Rgba([0, 255, 0, 255]),
+                    (true, false) => image::Rgba([0, 0, 255, 255]),
+                    (false, false) => image::Rgba([255, 255, 0, 255]),
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        let request = |path: &std::path::Path| DecodeRequest {
+            path: path.to_path_buf(),
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        };
+
+        // HEIC: lossy — sample quadrant centres, allow codec drift.
+        let heic = dir.join("out.heic");
+        save_image(&heic, &img).unwrap();
+        let back = decode_flat(&request(&heic)).unwrap();
+        assert_eq!(back.dimensions(), (32, 32));
+        for (x, y, want) in [
+            (8, 8, image::Rgba([255, 0, 0, 255])),
+            (24, 8, image::Rgba([0, 255, 0, 255])),
+            (8, 24, image::Rgba([0, 0, 255, 255])),
+            (24, 24, image::Rgba([255, 255, 0, 255])),
+        ] {
+            let got = back.get_pixel(x, y).0;
+            for (g, w) in got.iter().zip(want.0.iter()) {
+                assert!(
+                    g.abs_diff(*w) <= 8,
+                    "HEIC quadrant ({x},{y}): got {got:?}, want {want:?}"
+                );
+            }
+        }
+
+        // JPEG 2000: lossless 5-3 — exact, in both container shapes.
+        for name in ["jp2", "j2k"] {
+            let path = dir.join(format!("out.{name}"));
+            save_image(&path, &img).unwrap();
+            let back = decode_flat(&request(&path)).unwrap();
+            assert_eq!(back, img, "JPEG 2000 .{name} roundtrip must be exact");
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }
