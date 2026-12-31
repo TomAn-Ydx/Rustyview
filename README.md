@@ -18,6 +18,12 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   centre — or the zoom pill), pan by dragging, 90° rotation, horizontal
   flip, animated GIF playback; images that fit the window open at 100% and
   larger ones are shrunk to fit
+- **Upright camera photos** — JPEGs are decoded with their EXIF orientation
+  tag applied, so shots taken in portrait or flipped display the way they
+  were meant to; the same upright pixels feed the crop editor, the clipboard
+  and the reported dimensions
+- **Natural folder sorting** — the sidebar orders files numeric-aware, so
+  `img2.jpg` comes before `img10.jpg` (and case is ignored)
 - **Floating pills** — prev/next navigation bottom-left (arrows dim and
   disable at the folder ends), zoom controls
   bottom-right: the magnifier expands into a logarithmic slider (gpui-kit
@@ -128,10 +134,8 @@ instead.
 ## Roadmap (viewer and editing features not yet implemented)
 
 - AVIF / JPEG-XL decoding, animated WebP
-- Honoring EXIF orientation on display
 - On-disk thumbnail cache (thumbnails are re-decoded per session)
 - Editing: set as wallpaper
-- Natural (numeric-aware) filename sorting
 
 ## License
 
