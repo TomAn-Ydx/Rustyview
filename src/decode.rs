@@ -13,6 +13,7 @@ use anyhow::Context;
 use gpui::{App, Asset, RenderImage};
 use image::{AnimationDecoder, Frame, ImageFormat as EncodedFormat, ImageReader, RgbaImage};
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops;
 
@@ -169,6 +170,16 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
             .take(MAX_ANIMATION_FRAMES)
             .collect::<image::ImageResult<Vec<_>>>()
             .map_err(Into::into)
+    } else if format == Some(EncodedFormat::Png) && png_is_animated(path) {
+        // Animated PNG (APNG): frames carry their own delays, like GIF.
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        let decoder = PngDecoder::new(file)?;
+        decoder
+            .apng()?
+            .into_frames()
+            .take(MAX_ANIMATION_FRAMES)
+            .collect::<image::ImageResult<Vec<_>>>()
+            .map_err(Into::into)
     } else {
         let image = reader.decode()?.to_rgba8();
         // Cameras store JPEGs in sensor orientation and record the correct
@@ -225,6 +236,19 @@ fn webp_is_animated(path: &Path) -> bool {
     };
     match WebPDecoder::new(std::io::BufReader::new(file)) {
         Ok(decoder) => decoder.has_animation(),
+        Err(_) => false,
+    }
+}
+
+/// True when a PNG file carries an APNG animation. Detection is by chunk,
+/// not by extension, so an animated PNG named `.png` plays as well as one
+/// named `.apng`.
+fn png_is_animated(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    match PngDecoder::new(std::io::BufReader::new(file)) {
+        Ok(decoder) => decoder.is_apng().unwrap_or(false),
         Err(_) => false,
     }
 }
@@ -927,6 +951,23 @@ mod tests {
     fn decodes_animated_webp_fixture() {
         let path = fixture("sample-animated.webp");
         assert!(super::webp_is_animated(&path), "fixture should be animated");
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 2, "two animation frames");
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (16, 16));
+            assert!(frame.delay().numer_denom_ms().0 > 0, "frame should have a delay");
+        }
+        // Frame 0 is solid red, frame 1 solid blue.
+        let first = frames[0].buffer().get_pixel(0, 0).0;
+        let second = frames[1].buffer().get_pixel(0, 0).0;
+        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
+        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
+    }
+
+    #[test]
+    fn decodes_animated_apng_fixture() {
+        let path = fixture("sample-animated.apng");
+        assert!(super::png_is_animated(&path), "fixture should be animated");
         let frames = super::base_frames(&path).unwrap();
         assert_eq!(frames.len(), 2, "two animation frames");
         for frame in &frames {

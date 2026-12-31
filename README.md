@@ -104,7 +104,8 @@ runtime, which Flatpak fetches automatically if missing.
   win on slow sources like camera RAW. Entries are keyed by file identity
   (path + mtime + size), the cache is capped at 1 GiB with oldest-first
   eviction, and any hiccup falls through to a plain decode
-- **Formats** — reads JPEG, PNG, WebP (still and animated), GIF (animated),
+- **Formats** — reads JPEG, PNG (still and animated APNG), WebP (still and
+  animated), GIF (animated),
   AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
   TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, PSD (the flattened composite
   Photoshop stores alongside the layers; view only), SVG (static,
@@ -187,8 +188,8 @@ instead.
 
 ## Roadmap
 
-0.3 in progress — PSD support is done; up next: APNG, DDS, HEIC/HEIF and
-JPEG 2000, all through pure-Rust decoders.
+0.3 in progress — PSD and animated PNG (APNG) support are done; up next:
+DDS, HEIC/HEIF and JPEG 2000, all through pure-Rust decoders.
 
 ## License
 

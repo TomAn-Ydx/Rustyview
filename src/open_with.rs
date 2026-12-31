@@ -18,6 +18,7 @@ pub fn mime_type_for(path: &Path) -> Option<&'static str> {
     Some(match extension.as_str() {
         "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "png" => "image/png",
+        "apng" => "image/apng",
         "webp" => "image/webp",
         "gif" => "image/gif",
         "bmp" => "image/bmp",
