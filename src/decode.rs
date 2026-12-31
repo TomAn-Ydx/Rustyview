@@ -189,7 +189,12 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     } else if format == Some(EncodedFormat::OpenExr) {
         // OpenEXR hands over untouched linear-light floats; the display
         // transform (clamp + sRGB encode) happens here, not in the crate.
-        let image = reader.decode()?;
+        let image = reader.decode().map_err(|err| {
+            anyhow::anyhow!(
+                "EXR decode failed: {err} — only RGB/RGBA OpenEXR files \
+                 are supported (grayscale, deep and multi-part files are not)"
+            )
+        })?;
         Ok(vec![Frame::new(exr_to_srgba8(image)?)])
     } else {
         let image = reader.decode()?.to_rgba8();
@@ -323,6 +328,11 @@ fn srgb_lut() -> &'static [u8; 65536] {
 fn decode_psd(path: &Path) -> anyhow::Result<RgbaImage> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("cannot read {}", path.display()))?;
+    // PSB (Photoshop Large Document, version 2) is rejected by the psd
+    // crate with a cryptic header complaint; say what it actually is.
+    if bytes.len() >= 6 && bytes[4] == 0 && bytes[5] == 2 {
+        anyhow::bail!("PSB (large Photoshop document) files are not supported — only PSD");
+    }
     let psd = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         psd::Psd::from_bytes(&bytes)
     }))
@@ -937,6 +947,17 @@ mod tests {
         let path = temp_psd("zip");
         write_minimal_psd(&path, 16, 16, &flat, 2);
         assert!(super::decode_psd(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn psb_gets_a_plain_error() {
+        // PSB (large documents) is version 2 in the file header; the psd
+        // crate rejects it with a cryptic complaint, decode_psd translates.
+        let path = temp_psd("psb");
+        std::fs::write(&path, b"8BPS\x00\x02junk junk junk junk").unwrap();
+        let err = super::decode_psd(&path).unwrap_err().to_string();
+        assert!(err.contains("PSB"), "error should name PSB, got: {err}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1676,3 +1697,4 @@ mod tests {
         assert_eq!(untouched, image);
     }
 }
+

@@ -179,7 +179,7 @@ instead.
 | `src/main.rs` | thin binary entry point |
 | `src/lib.rs` | app wiring: actions, key bindings, window |
 | `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
-| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF/WebP animation frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
+| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF/WebP/APNG animation frames, EXR display transform) as a gpui `Asset`, so decoding happens off the main thread and is cached |
 | `src/cache.rs` | on-disk cache of decoded frames (`~/.cache/rustyview/`), keyed by file identity, size-capped with oldest-first eviction |
 | `src/library.rs` | folder scan + sorted image list |
 | `src/open_with.rs` | XDG desktop entries, MIME associations, icon theme lookup and launching for the Open With submenu |
@@ -193,7 +193,8 @@ instead.
 ## Roadmap
 
 All 0.3 items are done — PSD, animated PNG (APNG), DDS, HEIC/HEIF,
-JPEG 2000 and OpenEXR, every one through a pure-Rust decoder.
+JPEG 2000 and OpenEXR, every one through a pure-Rust decoder; crop-save
+additionally writes HEIC and JPEG 2000.
 
 ## License
 
