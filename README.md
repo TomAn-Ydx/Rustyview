@@ -111,7 +111,8 @@ runtime, which Flatpak fetches automatically if missing.
   Photoshop stores alongside the layers; view only), DDS, HEIC/HEIF and
   JPEG 2000 (JP2/J2K/JPH; view only — HEIC and JPEG 2000 decoding are
   pure Rust, but like every HEVC decoder HEIC carries no HEVC patent
-  licence),
+  licence) and OpenEXR (HDR; view only — shown with a clamp + sRGB
+  display transform, so highlights beyond the display range clip),
   SVG (static, rasterized with resvg, system fonts included) and camera RAW
   (CR2, CR3, NEF, NRW, ARW, SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via
   rawler — shows the embedded JPEG the camera stored, decoding the sensor
@@ -191,8 +192,8 @@ instead.
 
 ## Roadmap
 
-All 0.3 items are done — PSD, animated PNG (APNG), DDS, HEIC/HEIF and
-JPEG 2000, every one through a pure-Rust decoder.
+All 0.3 items are done — PSD, animated PNG (APNG), DDS, HEIC/HEIF,
+JPEG 2000 and OpenEXR, every one through a pure-Rust decoder.
 
 ## License
 

@@ -11,7 +11,7 @@ use gpui::SharedString;
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga",
     "pnm", "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd", "dds", "heic",
-    "heif", "jp2", "j2k", "j2c", "jph", "jpf", "jpc",
+    "heif", "jp2", "j2k", "j2c", "jph", "jpf", "jpc", "exr",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -388,6 +388,7 @@ mod tests {
         assert!(is_image_path(Path::new("photo.heif")));
         assert!(is_image_path(Path::new("photo.jp2")));
         assert!(is_image_path(Path::new("photo.j2k")));
+        assert!(is_image_path(Path::new("photo.exr")));
         assert!(is_jpeg2000(Path::new("photo.JP2")));
         assert!(is_heic(Path::new("photo.HEIC")));
         assert!(is_psd(Path::new("photo.PSD")));
@@ -399,6 +400,7 @@ mod tests {
         assert_eq!(format_label(Path::new("photo.heic")), "HEIC");
         assert_eq!(format_label(Path::new("photo.heif")), "HEIF");
         assert_eq!(format_label(Path::new("photo.jp2")), "JP2");
+        assert_eq!(format_label(Path::new("photo.exr")), "EXR");
     }
 
     /// A folder scan picks up AVIF and JPEG XL. JXL dimensions resolve at

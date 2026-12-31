@@ -186,6 +186,11 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
             .take(MAX_ANIMATION_FRAMES)
             .collect::<image::ImageResult<Vec<_>>>()
             .map_err(Into::into)
+    } else if format == Some(EncodedFormat::OpenExr) {
+        // OpenEXR hands over untouched linear-light floats; the display
+        // transform (clamp + sRGB encode) happens here, not in the crate.
+        let image = reader.decode()?;
+        Ok(vec![Frame::new(exr_to_srgba8(image)?)])
     } else {
         let image = reader.decode()?.to_rgba8();
         // Cameras store JPEGs in sensor orientation and record the correct
@@ -257,6 +262,54 @@ fn png_is_animated(path: &Path) -> bool {
         Ok(decoder) => decoder.is_apng().unwrap_or(false),
         Err(_) => false,
     }
+}
+
+/// OpenEXR stores linear-light floats; the image-crate decoder hands them
+/// over untouched (`Rgb32F`/`Rgba32F`) and leaves the display transform to
+/// the caller. This applies it: samples are clamped to the display range
+/// [0, 1] and the colour channels pass through the sRGB transfer function
+/// (EXR is linear — showing it unencoded looks dark and washed out). Alpha
+/// is coverage, not colour, so it is clamped without the encode. Values
+/// beyond the display range clip; a tone mapper would keep more highlight
+/// detail but would also darken ordinary LDR EXR, which most files are.
+fn exr_to_srgba8(image: image::DynamicImage) -> anyhow::Result<RgbaImage> {
+    let rgba = image.into_rgba32f();
+    let lut = srgb_lut();
+    let bytes: Vec<u8> = rgba
+        .pixels()
+        .flat_map(|px| {
+            let [r, g, b, a] = px.0;
+            [
+                lut[(r.clamp(0.0, 1.0) * 65535.0).round() as usize],
+                lut[(g.clamp(0.0, 1.0) * 65535.0).round() as usize],
+                lut[(b.clamp(0.0, 1.0) * 65535.0).round() as usize],
+                (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        })
+        .collect();
+    RgbaImage::from_raw(rgba.width(), rgba.height(), bytes)
+        .context("EXR decoded to an inconsistent buffer")
+}
+
+/// sRGB display transfer as a 64 K-entry LUT over the linear range, built
+/// once per process. `powf` per channel would be needlessly slow on large
+/// renders; quantising the *input* to 16 bits is far finer than the 8-bit
+/// output and changes nothing visible.
+fn srgb_lut() -> &'static [u8; 65536] {
+    static LUT: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut lut = [0u8; 65536];
+        for (i, entry) in lut.iter_mut().enumerate() {
+            let c = i as f32 / 65535.0;
+            let s = if c <= 0.0031308 {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            *entry = (s * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        lut
+    })
 }
 
 /// Decode a Photoshop document with the pure-Rust `psd` crate. Shows the
@@ -1102,6 +1155,71 @@ mod tests {
         for (i, (dp, sp)) in decoded.pixels().zip(source.pixels()).enumerate() {
             assert_eq!(dp, sp, "pixel {i} mismatch");
         }
+    }
+
+    #[test]
+    fn decodes_exr_fixture() {
+        // 16x16 ZIP-compressed RGBA float EXR (written with the OpenEXR
+        // reference library): left half linear (0.5, 0.1, 0.1), right half
+        // (0.0, 0.1, 0.5), alpha 1. Through the sRGB display transform
+        // those become (188, 89, 89) and (0, 89, 188).
+        let path = fixture("sample.exr");
+        assert_eq!(image::image_dimensions(&path).unwrap(), (16, 16));
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 1, "an EXR still has one frame");
+        let image = frames[0].buffer();
+        assert_eq!(image.dimensions(), (16, 16));
+        let left = image.get_pixel(2, 8).0;
+        let right = image.get_pixel(13, 8).0;
+        assert!(
+            left[0] > 186 && left[0] < 190 && left[1] > 87 && left[1] < 91,
+            "left should be ~(188, 89, 89), got {left:?}"
+        );
+        assert!(
+            right[0] < 2 && right[1] > 87 && right[1] < 91 && right[2] > 186 && right[2] < 190,
+            "right should be ~(0, 89, 188), got {right:?}"
+        );
+        assert_eq!(left[3], 255, "alpha should be opaque");
+    }
+
+    /// The display transform itself, pinned to exact values: EXR floats
+    /// are linear light, clamped to [0, 1] and sRGB-encoded for display.
+    /// The EXR is written by rustyview's own dependency (the image-crate
+    /// encoder), so the test exercises encoder → decoder → transform.
+    #[test]
+    fn exr_display_transform_clamps_and_encodes_srgb() {
+        let path =
+            std::env::temp_dir().join(format!("rustyview-exr-{}.exr", std::process::id()));
+        // black, linear mid, white, and a clamp/negative/half-alpha pixel.
+        let values: Vec<f32> = vec![
+            0.0, 0.0, 0.0, 1.0, // → (0, 0, 0, 255)
+            0.5, 0.5, 0.5, 1.0, // → (188, 188, 188, 255): sRGB(0.5) ≈ 0.735
+            1.0, 1.0, 1.0, 1.0, // → (255, 255, 255, 255)
+            2.0, -0.5, 0.25, 0.5, // → (255, 0, 137, 128): clamp, clamp, sRGB(0.25), alpha/2
+        ];
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        image::save_buffer_with_format(
+            &path,
+            &bytes,
+            4,
+            1,
+            image::ExtendedColorType::Rgba32F,
+            image::ImageFormat::OpenExr,
+        )
+        .unwrap();
+
+        let frames = super::base_frames(&path).unwrap();
+        let image = frames[0].buffer();
+        let expected = [
+            image::Rgba([0, 0, 0, 255]),
+            image::Rgba([188, 188, 188, 255]),
+            image::Rgba([255, 255, 255, 255]),
+            image::Rgba([255, 0, 137, 128]),
+        ];
+        for (x, want) in expected.iter().enumerate() {
+            assert_eq!(image.get_pixel(x as u32, 0), want, "pixel {x}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The in-memory transform used for rotate/flip edits must produce
