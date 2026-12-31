@@ -22,9 +22,11 @@ jobs:
         run: |
           sudo apt-get update
           # fontdb (via resvg) scans system fonts through fontconfig, and
-          # the text stack links freetype; both need their dev files at
-          # build time.
-          sudo apt-get install -y libfontconfig1-dev libfreetype-dev
+          # the text stack links freetype; gpui's x11 feature links xcb and
+          # xkbcommon. All need their dev files at build/link time.
+          # (wayland-sys loads libwayland at runtime via dlopen — nothing
+          # to install for it.)
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
