@@ -131,8 +131,7 @@ instead.
 - Honoring EXIF orientation on display
 - On-disk thumbnail cache (thumbnails are re-decoded per session)
 - File operations: rename, move, copy between folders
-- Editing: crop, resize, rotate-and-save, set as wallpaper
-- Image collection view
+- Editing: set as wallpaper
 - Natural (numeric-aware) filename sorting
 
 ## License
