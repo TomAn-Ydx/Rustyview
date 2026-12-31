@@ -104,6 +104,11 @@ runtime, which Flatpak fetches automatically if missing.
   win on slow sources like camera RAW. Entries are keyed by file identity
   (path + mtime + size), the cache is capped at 1 GiB with oldest-first
   eviction, and any hiccup falls through to a plain decode
+- **Instant navigation** — the images beside the current one start
+  decoding in the background as soon as it is selected, so ←/→ and the
+  sidebar usually show them at once instead of behind the loading
+  spinner; folder scans likewise parse image headers in parallel, so
+  even folders with thousands of files open quickly
 - **Formats** — reads JPEG, PNG (still and animated APNG), WebP (still and
   animated), GIF (animated),
   AVIF and JPEG XL (still and animated; both decoded in pure Rust — no

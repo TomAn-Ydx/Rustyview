@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use gpui::{px, size, AppContext, TestAppContext};
+use rustyview::decode::{DecodeRequest, ImageAsset};
 use rustyview::viewer::{Viewer, Zoom};
 use rustyview::RustyviewApp;
 
@@ -181,6 +182,45 @@ fn trash_move_and_restore_round_trip() {
     rustyview::trash::restore(&record).unwrap();
     assert!(file.exists(), "restore should put the file back");
     assert_eq!(std::fs::read(&file).unwrap(), b"pixels");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn neighbours_are_prefetched_into_the_asset_cache(cx: &mut TestAppContext) {
+    use_test_config();
+    let dir = std::env::temp_dir().join(format!("rustyview-test-prefetch-{}", std::process::id()));
+    write_test_images(&dir);
+
+    let app = RustyviewApp::default();
+    cx.update(|cx| app.register(cx));
+
+    let mut viewer: Option<gpui::Entity<Viewer>> = None;
+    cx.open_window(size(px(800.0), px(600.0)), |_, cx| {
+        viewer = Some(cx.entity());
+        Viewer::new(Some(dir.clone()), cx)
+    });
+    let viewer = viewer.unwrap();
+    app.set_root_view(viewer.clone());
+    // Let the folder scan finish and the prefetch it triggers complete.
+    cx.run_until_parked();
+
+    // Opening the folder selects image-0; its right neighbour should
+    // already be decoded into the asset cache, so navigating to it
+    // renders at once instead of behind the loading spinner.
+    let request = DecodeRequest {
+        path: dir.join("image-1.png"),
+        rotation: 0,
+        flip_horizontal: false,
+        flip_vertical: false,
+        max_dimension: None,
+        generation: 0,
+    };
+    let prefetched = cx.update(|app| app.has_asset::<ImageAsset>(&request));
+    assert!(
+        prefetched,
+        "the next image should be prefetched into the asset cache"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }

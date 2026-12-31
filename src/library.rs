@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
+use rayon::prelude::*;
 
 /// File extensions rustyview can open. Most come from the `image` crate
 /// features enabled in Cargo.toml; SVG is rasterized by resvg, AVIF by
@@ -132,30 +133,39 @@ pub struct Library {
 
 impl Library {
     /// Read `folder` and collect every image file, sorted by name.
+    ///
+    /// Header parsing (dimensions, JPEG orientation) runs in parallel via
+    /// rayon — already part of the build through `image`'s rayon feature —
+    /// so scanning a folder of hundreds of files takes a fraction of the
+    /// time it costs on a single thread. A file whose metadata cannot be
+    /// read no longer aborts the whole scan; it simply gets a zero size
+    /// and no dimensions, like an unreadable header always did.
     pub fn scan(folder: PathBuf) -> anyhow::Result<Self> {
         anyhow::ensure!(folder.is_dir(), "{} is not a directory", folder.display());
 
-        let mut entries = Vec::new();
-        for entry in std::fs::read_dir(&folder)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !is_image_path(&path) {
-                continue;
-            }
-            let metadata = entry.metadata()?;
-            let dimensions = oriented_dimensions(&path);
-            entries.push(ImageEntry {
-                file_name: SharedString::from(
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                ),
-                file_size: metadata.len(),
-                dimensions,
-                path,
-            });
-        }
+        let paths: Vec<PathBuf> = std::fs::read_dir(&folder)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| is_image_path(path))
+            .collect();
+
+        let mut entries: Vec<ImageEntry> = paths
+            .par_iter()
+            .map(|path| {
+                let metadata = std::fs::metadata(path).ok();
+                ImageEntry {
+                    file_name: SharedString::from(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string(),
+                    ),
+                    file_size: metadata.map_or(0, |m| m.len()),
+                    dimensions: oriented_dimensions(path),
+                    path: path.clone(),
+                }
+            })
+            .collect();
 
         entries.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
         Ok(Self { folder, entries })

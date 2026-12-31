@@ -379,7 +379,38 @@ impl Viewer {
         // After the library swap so default_zoom() sees the new entries.
         self.zoom = self.default_zoom();
         self.load_info(cx);
+        self.prefetch_neighbours(cx);
         cx.notify();
+    }
+
+    /// Start decoding the images on either side of the current one in the
+    /// background. gpui caches asset results per [`DecodeRequest`], so when
+    /// the user navigates, the neighbour is usually already decoded and
+    /// renders at once instead of paying a cold decode behind the spinner.
+    /// Non-blocking: [`gpui::App::fetch_asset`] returns `None` while a load
+    /// is still in flight and caches the result for whoever asks later.
+    /// The requests mirror the ones the render path issues (untransformed,
+    /// full size), so a prefetch lands in exactly the cache slot the render
+    /// looks up.
+    fn prefetch_neighbours(&self, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        let next = (self.index + 1 < library.entries.len()).then(|| self.index + 1);
+        for index in [self.index.checked_sub(1), next].into_iter().flatten() {
+            let Some(entry) = library.entries.get(index) else {
+                continue;
+            };
+            let request = DecodeRequest {
+                path: entry.path.clone(),
+                rotation: 0,
+                flip_horizontal: false,
+                flip_vertical: false,
+                max_dimension: None,
+                generation: self.decode_generation,
+            };
+            cx.fetch_asset::<decode::ImageAsset>(&request);
+        }
     }
 
     pub fn current(&self) -> Option<&ImageEntry> {
@@ -447,6 +478,7 @@ impl Viewer {
         self.zoom = self.default_zoom();
         self.pan = gpui::Point::default();
         self.load_info(cx);
+        self.prefetch_neighbours(cx);
         // Keep an open Open With submenu in sync with the new file's type.
         if self.open_with_open {
             match self.open_with_target() {

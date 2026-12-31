@@ -6992,6 +6992,7 @@ dependencies = [
  "oxideav-jpeg2000",
  "psd",
  "rawler",
+ "rayon",
  "resvg 0.51.0",
  "rfd",
  "serde",
