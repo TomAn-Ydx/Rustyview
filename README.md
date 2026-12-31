@@ -7,7 +7,7 @@ A pure-Rust image viewer inspired by the
 Pure Rust end to end: decoding, rotation, thumbnails and metadata all run on
 pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 
-![Rustyview in its dark theme](docs/screenshot.png)
+![Rustyview in its light theme with the info panel open](docs/screenshot.png)
 
 ## Features
 
