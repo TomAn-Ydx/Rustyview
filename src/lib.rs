@@ -14,6 +14,7 @@ pub mod open_with;
 pub mod settings;
 pub mod theme;
 pub mod trash;
+pub mod update;
 pub mod viewer;
 pub mod wallpaper;
 

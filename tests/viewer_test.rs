@@ -26,6 +26,8 @@ fn write_test_images(dir: &Path) {
 fn use_test_config() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("rustyview-test-config");
     std::env::set_var("RUSTYVIEW_CONFIG_DIR", &dir);
+    // Headless runs never reach the network for update checks.
+    std::env::set_var("RUSTYVIEW_NO_UPDATE_CHECK", "1");
     dir.join("settings.json")
 }
 

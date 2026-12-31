@@ -82,9 +82,15 @@ runtime, which Flatpak fetches automatically if missing.
   editor — with unsaved edits a *Save Changes?* dialog offers Save /
   Discard / Cancel first
 - **Hamburger menu** — open, open with, rotate, flip, copy to clipboard,
-  move to trash (with Undo toast), fullscreen, keyboard shortcuts and about
-  (modal cards over the viewer that block it until dismissed with Esc, the
-  ✕ or a click outside)
+  move to trash (with Undo toast), fullscreen, keyboard shortcuts, check
+  for updates and about (modal cards over the viewer that block it until
+  dismissed with Esc, the ✕ or a click outside)
+- **Update check** — once a day (cached for 24 h, `curl` against the
+  GitHub releases API, no HTTP stack shipped) Rustyview looks for a newer
+  release; when one exists a toast offers a one-click **Update** — Flatpak
+  apps update in place, native packages are downloaded and installed
+  through the system package manager behind a `pkexec` approval, and the
+  About dialog always carries **Update** / **Release notes** buttons
 - **Open With** — submenu listing the applications associated with the
   current image's MIME type, resolved in pure Rust from XDG `.desktop`
   entries and `mimeapps.list` (user overrides, defaults, added/removed

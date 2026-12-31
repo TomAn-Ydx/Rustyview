@@ -4,7 +4,7 @@
 //! via `svg().data(..)`, so they recolor with the theme without a sprite sheet.
 
 /// Every icon we ship, by id.
-pub const ICONS: [&str; 29] = [
+pub const ICONS: [&str; 30] = [
     "folder",
     "folder-open",
     "scan",
@@ -34,6 +34,7 @@ pub const ICONS: [&str; 29] = [
     "save",
     "check",
     "app-window",
+    "refresh-cw",
 ];
 
 /// Inner markup of each icon: a 24x24 stroke drawing.
@@ -68,6 +69,7 @@ fn paths(name: &str) -> &'static str {
         "save" => "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7 M7 3v4a1 1 0 0 0 1 1h7",
         "check" => "M20 6 9 17l-5-5",
         "app-window" => "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M10 4v4 M2 8h20 M6 4v4",
+        "refresh-cw" => "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5",
         _ => "",
     }
 }

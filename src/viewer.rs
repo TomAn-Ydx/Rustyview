@@ -23,6 +23,7 @@ use crate::open_with;
 use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::trash::{self, TrashRecord};
+use crate::update::{self, InstallMethod, LatestRelease};
 use crate::wallpaper;
 
 const TOOLBAR_HEIGHT: f32 = 44.0;
@@ -40,6 +41,8 @@ const MENU_WIDTH: f32 = 250.0;
 const TITLE_MAX_CHARS: usize = 48;
 const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
 const TOAST_LINGER: Duration = Duration::from_secs(5);
+/// The update toast carries a button — give it time to be clicked.
+const UPDATE_TOAST_LINGER: Duration = Duration::from_secs(12);
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 30.0;
 /// Zoom is exponential in the scroll distance, per logical pixel. Making the
@@ -74,6 +77,7 @@ pub enum MenuAction {
     Trash,
     Fullscreen,
     Shortcuts,
+    CheckForUpdates,
     About,
 }
 
@@ -118,15 +122,47 @@ struct CropScreen {
     scale: f32,
 }
 
-/// A transient message at the bottom of the window, optionally with Undo.
+/// A transient message at the bottom of the window, optionally with an
+/// action button.
 struct Toast {
     message: SharedString,
-    undo: Option<Undo>,
+    action: Option<ToastAction>,
 }
 
+/// The button a toast can carry.
 #[derive(Clone)]
-enum Undo {
+enum ToastAction {
     RestoreTrash(TrashRecord),
+    /// Starts the pending update; the toast lingers longer so the button
+    /// is actually clickable.
+    Update,
+}
+
+/// Everything about an available update the UI needs.
+#[derive(Clone)]
+struct AvailableUpdate {
+    release: LatestRelease,
+    method: InstallMethod,
+}
+
+/// State of the update check and install, shown in the About dialog and
+/// driving the toast.
+enum UpdateState {
+    /// Nothing checked yet — the check is disabled, or a failed check is
+    /// inside its quiet period.
+    Idle,
+    /// A check is running.
+    Checking,
+    /// The installed version is the newest known.
+    UpToDate,
+    /// A newer release exists.
+    Available(AvailableUpdate),
+    /// The check failed; the message shows in the About dialog.
+    Failed(String),
+    /// An update is downloading/installing.
+    Installing,
+    /// The update finished; a restart brings in the new version.
+    Installed,
 }
 
 pub struct Viewer {
@@ -182,6 +218,8 @@ pub struct Viewer {
     toast: Option<Toast>,
     /// Bumped on every toast so the auto-dismiss task can detect staleness.
     toast_seq: u64,
+    /// State of the GitHub update check / install (About dialog + toast).
+    update: UpdateState,
     /// Tracks the info panel scroll; drives the custom auto-hiding scrollbar.
     info_scroll: gpui::ScrollHandle,
     /// Whether the pointer is over the info panel (shows its scrollbar).
@@ -287,6 +325,7 @@ impl Viewer {
             zoom_slider_anim_task: None,
             toast: None,
             toast_seq: 0,
+            update: UpdateState::Idle,
             info_scroll: gpui::ScrollHandle::new(),
             info_bar_hover: false,
             crop: None,
@@ -300,10 +339,141 @@ impl Viewer {
             transform_pending: None,
             transforms: Vec::new(),
         };
+        // Update check: silent unless something is wrong or a new version
+        // exists. The test suite sets RUSTYVIEW_NO_UPDATE_CHECK so headless
+        // runs never reach the network.
+        if std::env::var_os("RUSTYVIEW_NO_UPDATE_CHECK").is_none() {
+            this.startup_update_check(cx);
+        }
         if let Some(path) = initial {
             this.open_path(path, cx);
         }
         this
+    }
+
+    /// Launch-time update check: a fresh cached "up to date" needs no
+    /// network at all, a fresh failed check stays quiet, and anything else
+    /// (missing, stale, or a cached newer version — whose release assets
+    /// the Update button needs) triggers a fetch.
+    fn startup_update_check(&mut self, cx: &mut Context<Self>) {
+        if let Some(cache) = update::load_cache().filter(update::cache_is_fresh) {
+            match cache.latest_tag {
+                None => {}
+                Some(tag) if !update::tag_is_newer(&tag) => self.update = UpdateState::UpToDate,
+                Some(_) => self.refresh_update_info(cx, false),
+            }
+            return;
+        }
+        self.refresh_update_info(cx, false);
+    }
+
+    /// Check GitHub for a newer release on a background thread. `manual`
+    /// is true when the user asked via the menu: then the outcome is
+    /// announced with a toast even when nothing is wrong; at launch only a
+    /// found update speaks up.
+    fn refresh_update_info(&mut self, cx: &mut Context<Self>, manual: bool) {
+        if matches!(self.update, UpdateState::Checking | UpdateState::Installing) {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let (result, method) = cx
+                .background_executor()
+                .spawn(async move { (update::fetch_latest(), update::detect_install_method()) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                match result {
+                    Ok(release) => {
+                        update::save_cache(Some(&release.tag_name));
+                        let tag = release.tag_name.clone();
+                        if update::release_is_newer(&release) {
+                            viewer.update =
+                                UpdateState::Available(AvailableUpdate { release, method });
+                            viewer.show_toast(
+                                format!("Rustyview {tag} is available").into(),
+                                Some(ToastAction::Update),
+                                cx,
+                            );
+                        } else {
+                            viewer.update = UpdateState::UpToDate;
+                            if manual {
+                                viewer.show_toast(
+                                    format!("You are up to date ({})", env!("CARGO_PKG_VERSION"))
+                                        .into(),
+                                    None,
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        update::save_cache(None);
+                        viewer.update = UpdateState::Failed(err.clone());
+                        log::warn!("update check failed: {err}");
+                        if manual {
+                            viewer.show_toast(
+                                format!("Update check failed: {err}").into(),
+                                None,
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Install the available update: flatpak in place, native packages via
+    /// download + pkexec, or the release page when nothing fits.
+    fn start_update(&mut self, cx: &mut Context<Self>) {
+        let info = match &self.update {
+            UpdateState::Available(info) => info.clone(),
+            _ => return,
+        };
+        if info.method == InstallMethod::Unknown {
+            self.open_release_page(cx);
+            return;
+        }
+        self.update = UpdateState::Installing;
+        cx.notify();
+        let release = info.release.clone();
+        let method = info.method.clone();
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { update::perform_update(&release, &method) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                match result {
+                    Ok(message) => {
+                        viewer.update = UpdateState::Installed;
+                        viewer.show_toast(message.into(), None, cx);
+                    }
+                    Err(err) => {
+                        // Back to clickable, with the failure explained.
+                        viewer.update = UpdateState::Available(info);
+                        viewer.show_toast(format!("Update failed: {err}").into(), None, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the GitHub release page in the browser — the fallback when no
+    /// package path fits this system.
+    fn open_release_page(&mut self, cx: &mut Context<Self>) {
+        let url = match &self.update {
+            UpdateState::Available(info) => info.release.html_url.clone(),
+            _ => "https://github.com/TomAn-Ydx/Rustyview/releases/latest".to_string(),
+        };
+        if let Err(err) = update::open_url(&url) {
+            self.show_toast(format!("Could not open a browser: {err}").into(), None, cx);
+        }
     }
 
     // --- library / navigation ------------------------------------------------
@@ -1258,7 +1428,7 @@ impl Viewer {
         self.load_info(cx);
         self.show_toast(
             "Moved to Trash".into(),
-            Some(Undo::RestoreTrash(record)),
+            Some(ToastAction::RestoreTrash(record)),
             cx,
         );
         cx.notify();
@@ -1296,6 +1466,7 @@ impl Viewer {
             MenuAction::SetAsWallpaper => self.set_as_wallpaper(cx),
             MenuAction::Trash => self.move_to_trash(cx),
             MenuAction::Shortcuts => self.open_dialog(Overlay::Shortcuts, cx),
+            MenuAction::CheckForUpdates => self.refresh_update_info(cx, true),
             MenuAction::About => self.open_dialog(Overlay::About, cx),
             MenuAction::Fullscreen => {}
         }
@@ -1395,12 +1566,21 @@ impl Viewer {
         }
     }
 
-    fn show_toast(&mut self, message: SharedString, undo: Option<Undo>, cx: &mut Context<Self>) {
+    fn show_toast(
+        &mut self,
+        message: SharedString,
+        action: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        self.toast = Some(Toast { message, undo });
+        let linger = match action {
+            Some(ToastAction::Update) => UPDATE_TOAST_LINGER,
+            _ => TOAST_LINGER,
+        };
+        self.toast = Some(Toast { message, action });
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-            cx.background_executor().timer(TOAST_LINGER).await;
+            cx.background_executor().timer(linger).await;
             let _ = this.update(cx, |this, cx| {
                 if this.toast_seq == seq {
                     this.toast = None;
@@ -1723,7 +1903,7 @@ impl Viewer {
                                 Overlay::Shortcuts => {
                                     render_shortcut_table(theme).into_any_element()
                                 }
-                                Overlay::About => render_about(theme).into_any_element(),
+                                Overlay::About => self.render_about(root, theme).into_any_element(),
                             }),
                     ),
             )
@@ -2272,6 +2452,14 @@ impl Viewer {
             .child(menu_item(
                 root,
                 theme,
+                "refresh-cw",
+                "Check for updates",
+                None,
+                MenuAction::CheckForUpdates,
+            ))
+            .child(menu_item(
+                root,
+                theme,
                 "info",
                 "About Rustyview",
                 None,
@@ -2375,26 +2563,132 @@ impl Viewer {
                     .border_color(rgb(theme.card_border))
                     .shadow_lg()
                     .child(div().text_sm().child(toast.message.clone()))
-                    .when_some(toast.undo.clone(), move |this, undo| {
+                    .when_some(toast.action.clone(), move |this, action| {
                         let root = root.clone();
+                        let label = match action {
+                            ToastAction::RestoreTrash(_) => "Undo",
+                            ToastAction::Update => "Update",
+                        };
                         this.child(
                             div()
-                                .id("rustyview-undo")
+                                .id("rustyview-toast-action")
                                 .px_2()
                                 .py_0p5()
                                 .rounded_md()
                                 .bg(rgb(theme.menu_hover))
                                 .cursor_pointer()
                                 .text_sm()
-                                .child("Undo")
+                                .child(label)
                                 .on_click(move |_: &ClickEvent, _window, cx| {
-                                    root.update(cx, |viewer, cx| match undo.clone() {
-                                        Undo::RestoreTrash(record) => viewer.undo_trash(record, cx),
+                                    root.update(cx, |viewer, cx| match action.clone() {
+                                        ToastAction::RestoreTrash(record) => {
+                                            viewer.undo_trash(record, cx)
+                                        }
+                                        ToastAction::Update => viewer.start_update(cx),
                                     });
                                 }),
                         )
                     }),
             )
+    }
+
+    /// About dialog content: version, taglines and the update section.
+    fn render_about(&self, root: &Entity<Viewer>, theme: &Theme) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(format!("Rustyview {}", env!("CARGO_PKG_VERSION"))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme.text_muted))
+                    .child("A pure-Rust image viewer inspired by the GNOME Image Viewer."),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme.text_muted))
+                    .child("Built with gpui, image and kamadak-exif — no C++ involved."),
+            )
+            .children(self.render_update_section(root, theme))
+    }
+
+    /// The update status line — and buttons when an update exists — at the
+    /// bottom of the About dialog. Nothing shows while the check is idle.
+    fn render_update_section(&self, root: &Entity<Viewer>, theme: &Theme) -> Option<AnyElement> {
+        let note = |text: String| {
+            Some(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme.text_muted))
+                    .mt_1()
+                    .child(text)
+                    .into_any_element(),
+            )
+        };
+        match &self.update {
+            UpdateState::Idle => None,
+            UpdateState::Checking => note("Checking for updates…".into()),
+            UpdateState::UpToDate => note("You are up to date.".into()),
+            UpdateState::Installing => note("Updating…".into()),
+            UpdateState::Installed => note("Update installed — restart Rustyview.".into()),
+            UpdateState::Failed(err) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .mt_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme.text_muted))
+                            .child(format!("Update check failed: {err}")),
+                    )
+                    .child(div().flex().flex_row().gap_2().child(dialog_button(
+                        root.clone(),
+                        "Release notes",
+                        theme,
+                        |viewer, cx| viewer.open_release_page(cx),
+                    )))
+                    .into_any_element(),
+            ),
+            UpdateState::Available(info) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .mt_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("Rustyview {} is available.", info.release.tag_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(dialog_button(
+                                root.clone(),
+                                "Update",
+                                theme,
+                                |viewer, cx| viewer.start_update(cx),
+                            ))
+                            .child(dialog_button(
+                                root.clone(),
+                                "Release notes",
+                                theme,
+                                |viewer, cx| viewer.open_release_page(cx),
+                            )),
+                    )
+                    .into_any_element(),
+            ),
+        }
     }
 
     fn render_image_content(
@@ -3661,28 +3955,25 @@ fn render_shortcut_table(theme: &Theme) -> impl IntoElement {
         }))
 }
 
-fn render_about(theme: &Theme) -> impl IntoElement {
+/// A small pill button inside a dialog card, dispatching `f` on the viewer.
+fn dialog_button(
+    root: Entity<Viewer>,
+    label: &'static str,
+    theme: &Theme,
+    f: impl Fn(&mut Viewer, &mut Context<Viewer>) + 'static,
+) -> impl IntoElement {
     div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(format!("Rustyview {}", env!("CARGO_PKG_VERSION"))),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(theme.text_muted))
-                .child("A pure-Rust image viewer inspired by the GNOME Image Viewer."),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(theme.text_muted))
-                .child("Built with gpui, image and kamadak-exif — no C++ involved."),
-        )
+        .id(label)
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .bg(rgb(theme.menu_hover))
+        .cursor_pointer()
+        .text_sm()
+        .child(label)
+        .on_click(move |_: &ClickEvent, _window, cx| {
+            root.update(cx, |viewer, cx| f(viewer, cx));
+        })
 }
 
 /// Middle ellipsis, like the mockup's "Mountain lake, earl…orning.jpg".
