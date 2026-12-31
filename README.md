@@ -194,10 +194,10 @@ instead.
 
 ## Roadmap
 
-0.3 is done — PSD, animated PNG (APNG), DDS, HEIC/HEIF, JPEG 2000 and
-OpenEXR, every one through a pure-Rust decoder; crop-save additionally
-writes HEIC and JPEG 2000. 0.4 adds animated JPEG XL playback and HEIF
-sequences.
+0.4 is done — animated JPEG XL playback, HEIF sequences and CI
+(fmt/clippy/tests on every push), on top of 0.3's PSD, APNG, DDS,
+HEIC/HEIF, JPEG 2000 and OpenEXR (all pure-Rust decoders; crop-save
+additionally writes HEIC and JPEG 2000).
 
 ## License
 
