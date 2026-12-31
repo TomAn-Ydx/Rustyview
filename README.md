@@ -54,7 +54,7 @@ runtime, which Flatpak fetches automatically if missing.
 - **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse
   wheel, touchpad scroll or pinch — all anchored on the cursor / pinch
   centre — or the zoom pill), pan by dragging, 90° rotation, horizontal
-  flip, animated GIF / WebP / PNG playback; images that fit the window
+  flip, animated GIF / WebP / PNG / JPEG XL playback; images that fit the window
   open at 100% and larger ones are shrunk to fit
 - **Upright camera photos** — JPEGs are decoded with their EXIF orientation
   tag applied, so shots taken in portrait or flipped display the way they
@@ -106,7 +106,8 @@ runtime, which Flatpak fetches automatically if missing.
   eviction, and any hiccup falls through to a plain decode
 - **Formats** — reads JPEG, PNG (still and animated APNG), WebP (still and
   animated), GIF (animated),
-  AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
+  AVIF and JPEG XL (still and animated; both decoded in pure Rust — no
+  libavif/libjxl), BMP,
   TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, PSD (the flattened composite
   Photoshop stores alongside the layers; view only), DDS (view only),
   HEIC/HEIF and JPEG 2000 (JP2/J2K/JPH; decoding is pure Rust, but like
@@ -179,7 +180,7 @@ instead.
 | `src/main.rs` | thin binary entry point |
 | `src/lib.rs` | app wiring: actions, key bindings, window |
 | `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
-| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF/WebP/APNG animation frames, EXR display transform) as a gpui `Asset`, so decoding happens off the main thread and is cached |
+| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF/WebP/APNG/JPEG XL animation frames, EXR display transform) as a gpui `Asset`, so decoding happens off the main thread and is cached |
 | `src/cache.rs` | on-disk cache of decoded frames (`~/.cache/rustyview/`), keyed by file identity, size-capped with oldest-first eviction |
 | `src/library.rs` | folder scan + sorted image list |
 | `src/open_with.rs` | XDG desktop entries, MIME associations, icon theme lookup and launching for the Open With submenu |
@@ -192,9 +193,9 @@ instead.
 
 ## Roadmap
 
-All 0.3 items are done — PSD, animated PNG (APNG), DDS, HEIC/HEIF,
-JPEG 2000 and OpenEXR, every one through a pure-Rust decoder; crop-save
-additionally writes HEIC and JPEG 2000.
+0.3 is done — PSD, animated PNG (APNG), DDS, HEIC/HEIF, JPEG 2000 and
+OpenEXR, every one through a pure-Rust decoder; crop-save additionally
+writes HEIC and JPEG 2000. 0.4 adds animated JPEG XL playback.
 
 ## License
 

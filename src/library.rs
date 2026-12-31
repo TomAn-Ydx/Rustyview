@@ -55,6 +55,17 @@ pub fn is_heic(path: &Path) -> bool {
         })
 }
 
+/// JPEG XL animations need an explicit branch in the decode path: the
+/// image-crate hook registered by `jxl-image-rs-integration` only ever
+/// yields the first frame, so animated files are decoded frame by frame
+/// through the `jxl` decoder's frame API instead. Still files go through
+/// the hook like any other image-crate format.
+pub fn is_jpeg_xl(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"))
+}
+
 /// JPEG 2000 files are decoded by the `oxideav-jpeg2000` crate (the `image`
 /// crate cannot read them), so they need an explicit branch in the decode
 /// path. Covers the JP2/JPH file containers and the bare-codestream

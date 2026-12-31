@@ -157,6 +157,13 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     if crate::library::is_jpeg2000(path) {
         return Ok(vec![Frame::new(decode_jpeg2000(path)?)]);
     }
+    if crate::library::is_jpeg_xl(path) {
+        // Animated JPEG XL is decoded frame by frame here; still files
+        // return None and fall through to the image-crate hook below.
+        if let Some(frames) = jxl_animation_frames(path)? {
+            return Ok(frames);
+        }
+    }
     let reader = ImageReader::open(path)?;
     let format = reader.format();
     if format == Some(EncodedFormat::Gif) {
@@ -414,6 +421,248 @@ pub fn jpeg2000_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
     let info = oxideav_jpeg2000::info(&bytes)
         .map_err(|err| anyhow::anyhow!("JPEG 2000 probe failed: {err}"))?;
     Ok((info.width, info.height))
+}
+
+/// Decode an animated JPEG XL frame by frame through the `jxl` decoder's
+/// frame API. The image-crate hook (registered by `jxl-image-rs-integration`)
+/// only ever yields the first frame of an animation, so animated files take
+/// this path; **still files return `None`** and go through the hook like any
+/// other image-crate format.
+///
+/// Every frame comes out composited at the canvas size. Durations are the
+/// codestream's own (frame ticks converted with the animation header's
+/// timescale); a frame without a usable duration gets a 100 ms default so the
+/// playback does not flicker past it. Deeper-than-8-bit sources decode to
+/// their native depth and are cast to 8-bit afterwards — the same
+/// `to_rgba8` clamp the still-image path applies.
+fn jxl_animation_frames(path: &Path) -> anyhow::Result<Option<Vec<Frame>>> {
+    use std::io::BufReader;
+
+    use image::{ColorType, Delay, ImageBuffer, Luma, LumaA, Rgb, Rgba};
+    use jxl::api::{
+        Endianness, Event, ExtraChannel, JxlBitDepth, JxlColorType, JxlDataFormat,
+        JxlDecoder as ApiJxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
+    };
+
+    let jxl_err = |err: jxl::error::Error| anyhow::anyhow!("JPEG XL decode failed: {err}");
+    let input = &mut BufReader::new(
+        std::fs::File::open(path)
+            .with_context(|| format!("cannot open {}", path.display()))?,
+    );
+    let mut decoder = ApiJxlDecoder::new(JxlDecoderOptions::default());
+    let info = match decoder.process(input, None, None) {
+        Ok(Event::BasicInfo) => decoder
+            .basic_info()
+            .context("decoder reported BasicInfo without any info")?
+            .clone(),
+        Ok(other) => anyhow::bail!("not a JPEG XL file (decoder said {other:?})"),
+        Err(err) => return Err(jxl_err(err)),
+    };
+    let Some(anim) = info.animation else {
+        return Ok(None);
+    };
+
+    let (width, height) = (info.size.0 as u32, info.size.1 as u32);
+    let grayscale = decoder
+        .current_pixel_format()
+        .context("no pixel format after BasicInfo")?
+        .color_type
+        .is_grayscale();
+    let has_alpha = info
+        .extra_channels
+        .iter()
+        .any(|channel| channel.ec_type == ExtraChannel::Alpha);
+
+    // Output format mirrors the image-crate adapter's choice: 8-bit sources
+    // stay 8-bit, deeper ones decode natively and are cast down afterwards.
+    let (color_type, pixel_color_type, data_format) = match info.bit_depth {
+        JxlBitDepth::Float { .. } => (
+            if has_alpha { ColorType::Rgba32F } else { ColorType::Rgb32F },
+            if has_alpha { JxlColorType::Rgba } else { JxlColorType::Rgb },
+            JxlDataFormat::F32 {
+                endianness: Endianness::native(),
+            },
+        ),
+        JxlBitDepth::Int { bits_per_sample } if bits_per_sample <= 8 => (
+            match (grayscale, has_alpha) {
+                (true, false) => ColorType::L8,
+                (true, true) => ColorType::La8,
+                (false, false) => ColorType::Rgb8,
+                (false, true) => ColorType::Rgba8,
+            },
+            jxl_pixel_color_type(grayscale, has_alpha),
+            JxlDataFormat::U8 { bit_depth: 8 },
+        ),
+        JxlBitDepth::Int { .. } => (
+            match (grayscale, has_alpha) {
+                (true, false) => ColorType::L16,
+                (true, true) => ColorType::La16,
+                (false, false) => ColorType::Rgb16,
+                (false, true) => ColorType::Rgba16,
+            },
+            jxl_pixel_color_type(grayscale, has_alpha),
+            JxlDataFormat::U16 {
+                endianness: Endianness::native(),
+                bit_depth: 16,
+            },
+        ),
+    };
+    decoder
+        .set_pixel_format(JxlPixelFormat {
+            color_type: pixel_color_type,
+            color_data_format: Some(data_format),
+            extra_channel_format: vec![None; info.extra_channels.len()],
+        })
+        .map_err(jxl_err)
+        .context("setting the JPEG XL output format")?;
+
+    // Only allocate the buffer this format needs; 16/32-bit samples want
+    // row-aligned storage, which a Vec of the sample type provides (the
+    // image-crate adapter does the same).
+    let samples = match data_format {
+        JxlDataFormat::U8 { .. } => 1,
+        JxlDataFormat::U16 { .. } => 2,
+        JxlDataFormat::F32 { .. } => 4,
+        _ => unreachable!("only U8/U16/F32 output formats are requested above"),
+    };
+    let bytes_per_row = width as usize * color_type.channel_count() as usize * samples;
+    let total = bytes_per_row * height as usize;
+    let mut buffer_u8: Vec<u8> = Vec::new();
+    let mut buffer_u16: Vec<u16> = Vec::new();
+    let mut buffer_f32: Vec<f32> = Vec::new();
+    match samples {
+        1 => buffer_u8 = vec![0; total],
+        2 => buffer_u16 = vec![0; total / 2],
+        _ => buffer_f32 = vec![0f32; total / 4],
+    }
+
+    let mut frames = Vec::new();
+    let mut has_more = true;
+    while has_more && frames.len() < MAX_ANIMATION_FRAMES {
+        let mut output = match samples {
+            1 => JxlOutputBuffer::new(buffer_u8.as_mut_slice(), height as usize, bytes_per_row),
+            2 => JxlOutputBuffer::new(
+                bytemuck::cast_slice_mut(buffer_u16.as_mut_slice()),
+                height as usize,
+                bytes_per_row,
+            ),
+            _ => JxlOutputBuffer::new(
+                bytemuck::cast_slice_mut(buffer_f32.as_mut_slice()),
+                height as usize,
+                bytes_per_row,
+            ),
+        };
+        // Decode exactly one frame. The duration rides on the FrameHeader
+        // event — by FrameComplete the decoder has already dropped the
+        // header — so capture it there, while the pixels are still on their
+        // way into the buffer.
+        let mut duration_ticks = None;
+        loop {
+            match decoder.process(input, Some(std::slice::from_mut(&mut output)), None) {
+                Ok(Event::FrameHeader) => {
+                    duration_ticks = decoder.frame_header().and_then(|header| header.duration);
+                }
+                Ok(Event::FrameComplete {
+                    has_more_frames: more,
+                }) => {
+                    has_more = more;
+                    break;
+                }
+                Ok(other) => anyhow::bail!("unexpected JPEG XL decoder event: {other:?}"),
+                Err(err) => return Err(jxl_err(err)),
+            }
+        }
+
+        // Frame ticks -> milliseconds via the animation header's timescale.
+        let duration_ms = duration_ticks
+            .map(|ticks| {
+                if anim.tps_numerator > 0 {
+                    ticks * 1000.0 * anim.tps_denominator as f64 / anim.tps_numerator as f64
+                } else {
+                    0.0
+                }
+            })
+            .unwrap_or(0.0);
+        // Whole milliseconds are plenty for playback timing; a frame
+        // without a usable duration gets 100 ms so the animation does not
+        // flicker past it.
+        let delay_ms = if duration_ms >= 1.0 {
+            duration_ms.round() as u32
+        } else {
+            100
+        };
+        let delay = Delay::from_numer_denom_ms(delay_ms, 1);
+
+        // from_raw on the right sample type, then the same to_rgba8 cast the
+        // still-image path applies (16/32-bit clamps into 8-bit).
+        let dynamic = match color_type {
+            ColorType::L8 => image::DynamicImage::ImageLuma8(
+                ImageBuffer::<Luma<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::La8 => image::DynamicImage::ImageLumaA8(
+                ImageBuffer::<LumaA<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgb8 => image::DynamicImage::ImageRgb8(
+                ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgba8 => image::DynamicImage::ImageRgba8(
+                ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, std::mem::take(&mut buffer_u8))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::L16 => image::DynamicImage::ImageLuma16(
+                ImageBuffer::<Luma<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::La16 => image::DynamicImage::ImageLumaA16(
+                ImageBuffer::<LumaA<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgb16 => image::DynamicImage::ImageRgb16(
+                ImageBuffer::<Rgb<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgba16 => image::DynamicImage::ImageRgba16(
+                ImageBuffer::<Rgba<u16>, _>::from_raw(width, height, std::mem::take(&mut buffer_u16))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgb32F => image::DynamicImage::ImageRgb32F(
+                ImageBuffer::<Rgb<f32>, _>::from_raw(width, height, std::mem::take(&mut buffer_f32))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            ColorType::Rgba32F => image::DynamicImage::ImageRgba32F(
+                ImageBuffer::<Rgba<f32>, _>::from_raw(width, height, std::mem::take(&mut buffer_f32))
+                    .context("JPEG XL frame buffer had the wrong size")?,
+            ),
+            other => anyhow::bail!("unexpected JPEG XL output color type {other:?}"),
+        };
+        frames.push(Frame::from_parts(dynamic.to_rgba8(), 0, 0, delay));
+
+        if !has_more {
+            break;
+        }
+        // Re-arm the buffers for the next frame (take() emptied them).
+        match samples {
+            1 => buffer_u8 = vec![0; total],
+            2 => buffer_u16 = vec![0; total / 2],
+            _ => buffer_f32 = vec![0f32; total / 4],
+        }
+    }
+    Ok(Some(frames))
+}
+
+/// The `jxl` decoder's color-type name for a grayscale/alpha combination,
+/// mirroring the image-crate adapter's helper.
+fn jxl_pixel_color_type(grayscale: bool, alpha: bool) -> jxl::api::JxlColorType {
+    use jxl::api::JxlColorType;
+    match (grayscale, alpha) {
+        (true, false) => JxlColorType::Grayscale,
+        (true, true) => JxlColorType::GrayscaleAlpha,
+        (false, false) => JxlColorType::Rgb,
+        (false, true) => JxlColorType::Rgba,
+    }
 }
 
 /// [`base_frames`], backed by the on-disk cache in [`crate::cache`]. A second
@@ -1115,6 +1364,28 @@ mod tests {
         assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
     }
 
+    /// Animated JPEG XL: `cjxl` converted the two-frame APNG fixture into a
+    /// JXL animation, and the frame-API path decodes both frames — full
+    /// composited canvases, each with a positive delay from the codestream.
+    #[test]
+    fn decodes_animated_jxl_fixture() {
+        let path = fixture("sample-animated.jxl");
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 2, "two animation frames");
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (16, 16));
+            assert!(
+                frame.delay().numer_denom_ms().0 > 0,
+                "frame should have a delay"
+            );
+        }
+        // Frame 0 is solid red, frame 1 solid blue (same as the APNG fixture).
+        let first = frames[0].buffer().get_pixel(0, 0).0;
+        let second = frames[1].buffer().get_pixel(0, 0).0;
+        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
+        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
+    }
+
     #[test]
     fn decodes_dds_fixture() {
         use image::GenericImageView;
@@ -1697,4 +1968,5 @@ mod tests {
         assert_eq!(untouched, image);
     }
 }
+
 

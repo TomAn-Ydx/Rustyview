@@ -40,6 +40,12 @@ rawler = "0.8.0"
 gamut-avif = "3.0"
 gamut-core = "4.0"
 jxl-image-rs-integration = "0.8"
+# The jxl decoder's frame API drives animated JPEG XL playback; the image
+# crate hook above only ever yields the first frame. Same version the
+# integration crate pins, so this adds no second copy. bytemuck casts the
+# 16/32-bit frame buffers the decoder wants 2/4-byte alignment for.
+jxl = { version = "0.8", default-features = false }
+bytemuck = "1.24"
 # file:// URI encoding for "set as wallpaper"; already in the tree via
 # other deps, so this adds no new compiles.
 url = "2.5"
@@ -47,7 +53,6 @@ url = "2.5"
 psd = "0.3"
 heic-rs = "0.2"
 oxideav-jpeg2000 = { version = "0.0.22", default-features = false }
-ultrahdr-rs = "0.3.5"
 
 [profile.release]
 lto = "thin"
