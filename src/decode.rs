@@ -981,6 +981,18 @@ mod tests {
         assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
     }
 
+    #[test]
+    fn decodes_dds_fixture() {
+        use image::GenericImageView;
+        // 16x16: red left half, blue right half (see testdata/sample.dds).
+        let image = image::open(fixture("sample.dds")).unwrap();
+        assert_eq!(image.dimensions(), (16, 16));
+        let left = image.get_pixel(2, 8).0;
+        let right = image.get_pixel(13, 8).0;
+        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left should be red, got {left:?}");
+        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right should be blue, got {right:?}");
+    }
+
     /// The in-memory transform used for rotate/flip edits must produce
     /// exactly the pixels the old disk-decode-per-edit path produced.
     #[test]

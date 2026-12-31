@@ -9,7 +9,7 @@ use gpui::SharedString;
 /// gamut-avif, JPEG XL by the pure-Rust jxl decoder and PSD by the psd crate.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga",
-    "pnm", "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd",
+    "pnm", "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd", "dds",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -356,11 +356,13 @@ mod tests {
         assert!(is_image_path(Path::new("photo.jxl")));
         assert!(is_image_path(Path::new("photo.psd")));
         assert!(is_image_path(Path::new("photo.apng")));
+        assert!(is_image_path(Path::new("photo.dds")));
         assert!(is_psd(Path::new("photo.PSD")));
         assert_eq!(format_label(Path::new("photo.avif")), "AVIF");
         assert_eq!(format_label(Path::new("photo.jxl")), "JPEG XL");
         assert_eq!(format_label(Path::new("photo.psd")), "PSD");
         assert_eq!(format_label(Path::new("photo.apng")), "APNG");
+        assert_eq!(format_label(Path::new("photo.dds")), "DDS");
     }
 
     /// A folder scan picks up AVIF and JPEG XL. JXL dimensions resolve at

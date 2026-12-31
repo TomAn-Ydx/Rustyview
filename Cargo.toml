@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = [
     "pnm",
     "hdr",
     "qoi",
+    "dds",
     "ff",
     "rayon",
 ] }

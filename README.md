@@ -108,13 +108,13 @@ runtime, which Flatpak fetches automatically if missing.
   animated), GIF (animated),
   AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
   TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, PSD (the flattened composite
-  Photoshop stores alongside the layers; view only), SVG (static,
-  rasterized with resvg, system fonts included) and camera RAW (CR2,
-  CR3, NEF, NRW, ARW, SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via rawler —
-  shows the embedded JPEG the camera stored, decoding the sensor data when
-  none is; view only, RAW files are never written); crop-save writes JPEG,
-  PNG, WebP, BMP, TIFF, GIF (keeps the animation) and ICO (capped at
-  256×256)
+  Photoshop stores alongside the layers; view only), DDS (view only),
+  SVG (static, rasterized with resvg, system fonts included) and camera RAW
+  (CR2, CR3, NEF, NRW, ARW, SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via
+  rawler — shows the embedded JPEG the camera stored, decoding the sensor
+  data when none is; view only, RAW files are never written); crop-save
+  writes JPEG, PNG, WebP, BMP, TIFF, GIF (keeps the animation) and ICO
+  (capped at 256×256)
 
 ## Keyboard shortcuts
 
@@ -188,8 +188,8 @@ instead.
 
 ## Roadmap
 
-0.3 in progress — PSD and animated PNG (APNG) support are done; up next:
-DDS, HEIC/HEIF and JPEG 2000, all through pure-Rust decoders.
+0.3 in progress — PSD, animated PNG (APNG) and DDS support are done; up
+next: HEIC/HEIF and JPEG 2000, both through pure-Rust decoders.
 
 ## License
 
