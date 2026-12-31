@@ -6,7 +6,9 @@
 //! the version baked into the binary. Results are cached for a day
 //! (`update-check.json` next to the settings file) so launching the viewer
 //! repeatedly does not hammer the API; failed checks are cached too, so a
-//! dead network stays quiet instead of retrying on every launch.
+//! dead network stays quiet instead of retrying on every launch. Inside the
+//! Flatpak sandbox curl runs on the host via `flatpak-spawn --host`, since
+//! the sandbox's network namespace may have no DNS or routes.
 //!
 //! The update itself depends on how Rustyview was installed:
 //!
@@ -167,11 +169,23 @@ pub fn save_cache(latest_tag: Option<&str>) {
 /// Run curl and return its stdout. Callers pass `-sS -f`, so HTTP and
 /// network failures land on stderr with a non-zero exit status, which
 /// becomes the error message.
+///
+/// Inside the Flatpak sandbox the app's network namespace may have no DNS
+/// or routes at all (observed with flatpak 1.18 on CachyOS), so curl runs
+/// on the host through `flatpak-spawn --host` — the bundle manifest grants
+/// `--talk-name=org.freedesktop.Flatpak` for exactly this. The host has
+/// both curl and a working network.
 fn curl(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("curl")
-        .args(args)
+    let inside_sandbox = std::env::var_os("FLATPAK_ID").is_some();
+    let (program, prefix): (&str, Vec<&str>) = if inside_sandbox {
+        ("flatpak-spawn", vec!["--host", "curl"])
+    } else {
+        ("curl", Vec::new())
+    };
+    let output = Command::new(program)
+        .args(prefix.iter().copied().chain(args.iter().copied()))
         .output()
-        .map_err(|err| format!("cannot run curl: {err}"))?;
+        .map_err(|err| format!("cannot run {program}: {err}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
