@@ -18,6 +18,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # fontdb (via resvg) scans system fonts through fontconfig, and
+          # the text stack links freetype; both need their dev files at
+          # build time.
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
