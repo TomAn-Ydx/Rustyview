@@ -149,7 +149,11 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
             .collect::<image::ImageResult<Vec<_>>>()
             .map_err(Into::into)
     } else {
-        Ok(vec![Frame::new(reader.decode()?.to_rgba8())])
+        let format = reader.format();
+        let image = reader.decode()?.to_rgba8();
+        // Cameras store JPEGs in sensor orientation and record the correct
+        // one in an EXIF tag; honour it so the picture displays upright.
+        Ok(vec![Frame::new(orient_buffer(path, format, image))])
     }
 }
 
@@ -312,6 +316,163 @@ fn rotate(image: &RgbaImage, degrees: u16) -> RgbaImage {
     }
 }
 
+/// The EXIF orientation tag (1..=8) a JPEG records, or `None` when the file
+/// is not a JPEG or carries no usable tag.
+///
+/// Only JPEG is handled. It is the format EXIF orientation is used with in
+/// practice, and [`jpeg_exif_payload`] reads it with a bounded header walk, so
+/// this stays cheap enough to call once per file while scanning a folder. (The
+/// `exif` crate's own container reader would instead scan a JPEG's compressed
+/// data looking for EXIF, and read a TIFF whole.)
+pub fn exif_orientation(path: &Path) -> Option<u8> {
+    let payload = jpeg_exif_payload(path)?;
+    let exif = exif::Reader::new().read_raw(payload).ok()?;
+    orientation_from_exif(&exif)
+}
+
+/// Pull the orientation tag out of parsed EXIF data.
+fn orientation_from_exif(exif: &exif::Exif) -> Option<u8> {
+    for field in exif.fields() {
+        if field.tag == exif::Tag::Orientation {
+            let number = match &field.value {
+                exif::Value::Short(items) => u32::from(items.first().copied()?),
+                exif::Value::Long(items) => items.first().copied()?,
+                _ => return None,
+            };
+            return (1..=8).contains(&number).then_some(number as u8);
+        }
+    }
+    None
+}
+
+/// Bounded extraction of a JPEG's EXIF (APP1) payload — the TIFF-structured
+/// bytes that follow the `Exif\0\0` identifier. Walks the marker segments,
+/// reading only each segment's declared length plus the APP1 segment's bytes;
+/// it stops at SOS/EOI and never enters the compressed scan data, so a JPEG
+/// without EXIF costs only its small header.
+fn jpeg_exif_payload(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+
+    // Start of image: FF D8.
+    let mut soi = [0u8; 2];
+    reader.read_exact(&mut soi).ok()?;
+    if soi != [0xFF, 0xD8] {
+        return None;
+    }
+
+    loop {
+        // Find the next marker code, skipping any 0xFF fill bytes.
+        let code = loop {
+            let b = read_u8(&mut reader).ok()?;
+            if b != 0xFF {
+                continue;
+            }
+            let c = read_u8(&mut reader).ok()?;
+            if c != 0xFF {
+                break c;
+            }
+        };
+
+        // Standalone markers carry no length; SOI (D8), EOI (D9) and SOS (DA)
+        // all end the header without an EXIF segment.
+        match code {
+            0x00 | 0x01 | 0xD0..=0xD7 => continue,
+            0xD8..=0xDA => return None,
+            _ => {}
+        }
+
+        // Segment marker: a 2-byte length that counts the length bytes too.
+        let mut len_buf = [0u8; 2];
+        reader.read_exact(&mut len_buf).ok()?;
+        let len = u16::from_be_bytes(len_buf);
+        let payload = usize::from(len).checked_sub(2)?;
+
+        if code == 0xE1 && payload >= 6 {
+            // APP1: EXIF when it begins with the "Exif\0\0" identifier.
+            let mut id = [0u8; 6];
+            reader.read_exact(&mut id).ok()?;
+            if id == *b"Exif\0\0" {
+                let mut exif = vec![0u8; payload - 6];
+                reader.read_exact(&mut exif).ok()?;
+                return Some(exif);
+            }
+            skip(&mut reader, payload - 6).ok()?; // XMP or other APP1
+        } else {
+            skip(&mut reader, payload).ok()?;
+        }
+    }
+}
+
+fn read_u8(reader: &mut impl std::io::Read) -> std::io::Result<u8> {
+    let mut buf = [0u8; 1];
+    reader.read_exact(&mut buf)?;
+    Ok(buf[0])
+}
+
+/// Discard the next `n` bytes without buffering them.
+fn skip(reader: &mut impl std::io::Read, n: usize) -> std::io::Result<()> {
+    let mut scratch = [0u8; 8192];
+    let mut remaining = n;
+    while remaining > 0 {
+        let len = std::cmp::min(remaining, scratch.len());
+        let chunk = &mut scratch[..len];
+        let read = reader.read(chunk)?;
+        if read == 0 {
+            break; // truncated file; the next read_exact will report it
+        }
+        remaining -= read;
+    }
+    Ok(())
+}
+
+/// Transform a stored image according to its EXIF orientation tag so it
+/// displays upright. Orientation 1 (normal) and any unexpected value are a
+/// no-op. The eight tags reduce to a rotation plus at most one mirror; the
+/// exact pixel layout each produces is pinned down by `tests`.
+fn apply_exif_orientation(image: RgbaImage, orientation: u8) -> RgbaImage {
+    // (clockwise rotation, flip horizontal, flip vertical), applied in order.
+    let (rotation, flip_horizontal, flip_vertical) = match orientation {
+        2 => (0u16, true, false),
+        3 => (180, false, false),
+        4 => (0, false, true),
+        5 => (90, true, false),
+        6 => (90, false, false),
+        7 => (270, true, false),
+        8 => (270, false, false),
+        _ => return image,
+    };
+    let mut image = rotate(&image, rotation);
+    if flip_horizontal {
+        image = imageops::flip_horizontal(&image);
+    }
+    if flip_vertical {
+        image = imageops::flip_vertical(&image);
+    }
+    image
+}
+
+/// Apply EXIF orientation to a freshly decoded buffer, but only for JPEG —
+/// the format that records it the EXIF way. Everything else is returned
+/// untouched: those decoders already produce upright pixels, and re-rotating
+/// RAW previews (which rawler orients itself) would double-turn.
+pub fn orient_buffer(path: &Path, format: Option<EncodedFormat>, buffer: RgbaImage) -> RgbaImage {
+    if format == Some(EncodedFormat::Jpeg) {
+        if let Some(orientation) = exif_orientation(path) {
+            return apply_exif_orientation(buffer, orientation);
+        }
+    }
+    buffer
+}
+
+/// Whether an EXIF orientation tag swaps the image's width and height (the
+/// diagonal cases, 5..=8). Lets the library report oriented dimensions from
+/// the header alone, without decoding the file.
+pub fn orientation_swaps_axes(orientation: u8) -> bool {
+    matches!(orientation, 5..=8)
+}
+
 fn downscale(image: RgbaImage, max_dimension: u32) -> RgbaImage {
     let (width, height) = image.dimensions();
     let longest = width.max(height);
@@ -333,7 +494,10 @@ pub fn decode_flat(request: &DecodeRequest) -> anyhow::Result<RgbaImage> {
     } else if crate::library::is_svg(&request.path) {
         render_svg(&request.path)?
     } else {
-        ImageReader::open(&request.path)?.decode()?.to_rgba8()
+        let reader = ImageReader::open(&request.path)?;
+        let format = reader.format();
+        let image = reader.decode()?.to_rgba8();
+        orient_buffer(&request.path, format, image)
     };
     buffer = rotate(&buffer, request.rotation);
     if request.flip_horizontal {
@@ -708,5 +872,213 @@ mod tests {
         assert_eq!(&bytes[..4], &[0, 128, 255, 128]);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // --- EXIF orientation ----------------------------------------------------
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+    /// A 2x2 image with a distinct colour in each corner, so the transform's
+    /// effect on every stored corner is observable.
+    fn corner_grid() -> image::RgbaImage {
+        let mut image = image::RgbaImage::new(2, 2);
+        image.put_pixel(0, 0, image::Rgba(RED)); // top-left
+        image.put_pixel(1, 0, image::Rgba(GREEN)); // top-right
+        image.put_pixel(0, 1, image::Rgba(BLUE)); // bottom-left
+        image.put_pixel(1, 1, image::Rgba(WHITE)); // bottom-right
+        image
+    }
+
+    /// All eight EXIF orientations land on the expected upright layout. The
+    /// table follows the EXIF spec and matches Pillow's `exif_transpose`
+    /// (e.g. orientation 6 == 270° CCW == 90° CW, orientation 5 == transpose).
+    #[test]
+    fn exif_orientation_transforms() {
+        // (orientation, expected top-left, top-right, bottom-left, bottom-right)
+        let cases = [
+            (1u8, RED, GREEN, BLUE, WHITE),
+            (2, GREEN, RED, WHITE, BLUE),
+            (3, WHITE, BLUE, GREEN, RED),
+            (4, BLUE, WHITE, RED, GREEN),
+            (5, RED, BLUE, GREEN, WHITE),
+            (6, BLUE, RED, WHITE, GREEN),
+            (7, WHITE, GREEN, BLUE, RED),
+            (8, GREEN, WHITE, RED, BLUE),
+        ];
+        for (orientation, tl, tr, bl, br) in cases {
+            let image = super::apply_exif_orientation(corner_grid(), orientation);
+            assert_eq!(image.dimensions(), (2, 2), "orientation {orientation}");
+            assert_eq!(image.get_pixel(0, 0), &image::Rgba(tl), "orientation {orientation} top-left");
+            assert_eq!(image.get_pixel(1, 0), &image::Rgba(tr), "orientation {orientation} top-right");
+            assert_eq!(image.get_pixel(0, 1), &image::Rgba(bl), "orientation {orientation} bottom-left");
+            assert_eq!(image.get_pixel(1, 1), &image::Rgba(br), "orientation {orientation} bottom-right");
+        }
+    }
+
+    /// The diagonal orientations (5..=8) swap width and height; the others do not.
+    #[test]
+    fn exif_orientation_swaps_axes_on_non_square() {
+        let image = image::RgbaImage::new(2, 3); // width 2, height 3
+        for orientation in [5u8, 6, 7, 8] {
+            let out = super::apply_exif_orientation(image.clone(), orientation);
+            assert_eq!(out.dimensions(), (3, 2), "orientation {orientation} swaps axes");
+        }
+        for orientation in [1u8, 2, 3, 4] {
+            let out = super::apply_exif_orientation(image.clone(), orientation);
+            assert_eq!(out.dimensions(), (2, 3), "orientation {orientation} keeps axes");
+        }
+    }
+
+    /// Orientation 1 (normal) and out-of-range values leave the image untouched.
+    #[test]
+    fn exif_orientation_normal_is_noop() {
+        let image = corner_grid();
+        assert_eq!(super::apply_exif_orientation(image.clone(), 1), image);
+        assert_eq!(super::apply_exif_orientation(image.clone(), 0), image);
+        assert_eq!(super::apply_exif_orientation(image.clone(), 9), image);
+    }
+
+    #[test]
+    fn orientation_swaps_axes_flags() {
+        for orientation in 1..=8u8 {
+            assert_eq!(
+                super::orientation_swaps_axes(orientation),
+                orientation >= 5,
+                "orientation {orientation}"
+            );
+        }
+    }
+
+    /// A JPEG without an EXIF block reads back as "no orientation" rather than
+    /// panicking — the common case for screenshots and exported images. The
+    /// `image` crate's encoder writes no EXIF, so this is a real JPEG. The
+    /// bounded walker stops at SOS, so this also confirms the scan data is
+    /// never read.
+    #[test]
+    fn exif_orientation_absent_is_none() {
+        let dir = std::env::temp_dir().join(format!("rustyview-orient-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plain.jpg");
+        let image = image::RgbaImage::new(4, 4);
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(
+                &mut std::io::BufWriter::new(std::fs::File::create(&file).unwrap()),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        assert_eq!(super::exif_orientation(&file), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Build an APP1 EXIF segment — marker, length, `Exif\0\0` and a
+    /// little-endian TIFF payload with a single Orientation entry — ready to
+    /// splice into a JPEG header.
+    fn exif_app1_segment(orientation: u16) -> Vec<u8> {
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II"); // byte order: little-endian
+        tiff.extend_from_slice(&42u16.to_le_bytes()); // magic
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 starts right after the header
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // one entry
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // tag: Orientation
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // type: SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count: 1
+        tiff.extend_from_slice(&orientation.to_le_bytes()); // value (2 bytes) ...
+        tiff.extend_from_slice(&[0u8; 2]); // ... padded to the 4-byte field
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+
+        let mut segment = Vec::new();
+        segment.extend_from_slice(&[0xFF, 0xE1]); // APP1 marker
+        segment.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes()); // segment length
+        segment.extend_from_slice(&app1);
+        segment
+    }
+
+    /// Build a minimal JPEG — just SOI plus an APP1 EXIF segment carrying one
+    /// orientation tag. The orientation reader returns at APP1, so the file
+    /// does not need to be a fully encodable image.
+    fn write_jpeg_with_orientation(path: &std::path::Path, orientation: u16) {
+        let mut file = Vec::new();
+        file.extend_from_slice(&[0xFF, 0xD8]); // SOI
+        file.extend_from_slice(&exif_app1_segment(orientation));
+        std::fs::write(path, file).unwrap();
+    }
+
+    /// End-to-end: the orientation tag is read back out of a real (if minimal)
+    /// JPEG container, exercising the bounded marker walk and EXIF parse.
+    #[test]
+    fn exif_orientation_reads_from_jpeg() {
+        let dir = std::env::temp_dir().join(format!("rustyview-orient-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for orientation in [1u16, 3, 6, 8] {
+            let file = dir.join(format!("o{orientation}.jpg"));
+            write_jpeg_with_orientation(&file, orientation);
+            assert_eq!(
+                super::exif_orientation(&file),
+                Some(orientation as u8),
+                "orientation {orientation}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// End-to-end through the real display pipeline: a decodable JPEG whose
+    /// pixels are stored landscape but tagged orientation 6 (rotate 90° CW)
+    /// must come out of `decode` upright — width and height exchanged.
+    #[test]
+    fn decode_applies_exif_orientation() {
+        let dir = std::env::temp_dir().join(format!("rustyview-orient-decode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rotated.jpg");
+
+        // A real 4x2 JPEG (width 4, height 2); JPEG is lossy, so only the
+        // dimensions are checked, not exact pixels.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let image = image::RgbaImage::from_fn(4, 2, |x, _y| image::Rgba([(x * 60) as u8, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut cursor, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = cursor.into_inner();
+
+        // Splice an APP1 EXIF segment (orientation 6) in right after the SOI.
+        let mut with_exif = Vec::new();
+        with_exif.extend_from_slice(&jpeg[..2]); // SOI (FF D8)
+        with_exif.extend_from_slice(&exif_app1_segment(6));
+        with_exif.extend_from_slice(&jpeg[2..]);
+        std::fs::write(&file, with_exif).unwrap();
+
+        let render = decode(&DecodeRequest {
+            path: file,
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            max_dimension: None,
+            generation: 0,
+        })
+        .unwrap();
+        // 4x2 stored, orientation 6 → displayed as 2x4.
+        let size = render.size(0);
+        assert_eq!((size.width.0, size.height.0), (2, 4));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `orient_buffer` only touches JPEG; any other format is passed through
+    /// without even reading the file (so a missing path is fine).
+    #[test]
+    fn orient_buffer_leaves_other_formats_alone() {
+        let image = corner_grid();
+        let untouched = super::orient_buffer(
+            std::path::Path::new("/nonexistent/file.png"),
+            Some(image::ImageFormat::Png),
+            image.clone(),
+        );
+        assert_eq!(untouched, image);
     }
 }

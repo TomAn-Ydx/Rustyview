@@ -651,7 +651,15 @@ impl Viewer {
                 .spawn(async move {
                     let buffer = match base {
                         Some(buffer) => buffer,
-                        None => image::ImageReader::open(&entry.path)?.decode()?.to_rgba8(),
+                        None => {
+                            // Decode upright: a camera JPEG's EXIF orientation
+                            // must be baked in here too, or applying a crop
+                            // would snap the picture back to sensor orientation.
+                            let reader = image::ImageReader::open(&entry.path)?;
+                            let format = reader.format();
+                            let image = reader.decode()?.to_rgba8();
+                            decode::orient_buffer(&entry.path, format, image)
+                        }
                     };
                     Ok::<RgbaImage, anyhow::Error>(crop::edited_from(buffer, &crop))
                 })

@@ -39,6 +39,30 @@ pub fn is_raw(path: &Path) -> bool {
         .is_some_and(|ext| RAW_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+/// Header dimensions of an image, corrected for EXIF orientation. JPEGs may
+/// store their pixels in sensor orientation and record the upright one in a
+/// tag; when that tag swaps the axes (orientations 5..=8) the reported width
+/// and height are exchanged, so the sidebar, info panel and crop editor all
+/// agree with the upright picture the viewer shows. Other formats are reported
+/// as the decoder sees them.
+fn oriented_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let dimensions = image::image_dimensions(path)
+        .ok()
+        .or_else(|| svg_dimensions(path))?;
+    let is_jpeg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "jfif"));
+    if is_jpeg {
+        if let Some(orientation) = crate::decode::exif_orientation(path) {
+            if crate::decode::orientation_swaps_axes(orientation) {
+                return Some((dimensions.1, dimensions.0));
+            }
+        }
+    }
+    Some(dimensions)
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageEntry {
     pub path: PathBuf,
@@ -71,9 +95,7 @@ impl Library {
                 continue;
             }
             let metadata = entry.metadata()?;
-            let dimensions = image::image_dimensions(&path)
-                .ok()
-                .or_else(|| svg_dimensions(&path));
+            let dimensions = oriented_dimensions(&path);
             entries.push(ImageEntry {
                 file_name: SharedString::from(
                     path.file_name()

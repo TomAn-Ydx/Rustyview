@@ -407,9 +407,13 @@ pub fn edited_from(buffer: RgbaImage, state: &CropState) -> RgbaImage {
 }
 
 /// Decode `path`, apply the working rotation/flips and crop, returning the
-/// exact pixel buffer the save will write.
+/// exact pixel buffer the save will write. EXIF orientation is baked in first,
+/// so the saved pixels match the upright image the editor showed.
 pub fn edited_image(path: &Path, state: &CropState) -> anyhow::Result<RgbaImage> {
-    let buffer = image::ImageReader::open(path)?.decode()?.to_rgba8();
+    let reader = image::ImageReader::open(path)?;
+    let format = reader.format();
+    let buffer = reader.decode()?.to_rgba8();
+    let buffer = crate::decode::orient_buffer(path, format, buffer);
     Ok(edited_from(buffer, state))
 }
 
@@ -423,14 +427,17 @@ const MAX_GIF_FRAMES: usize = 500;
 /// sources yield a single edited frame.
 pub fn edited_gif_frames(path: &Path, state: &CropState) -> anyhow::Result<Vec<Frame>> {
     let reader = image::ImageReader::open(path)?;
-    let frames: Vec<Frame> = if reader.format() == Some(ImageFormat::Gif) {
+    let format = reader.format();
+    let frames: Vec<Frame> = if format == Some(ImageFormat::Gif) {
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         GifDecoder::new(file)?
             .into_frames()
             .take(MAX_GIF_FRAMES)
             .collect::<image::ImageResult<Vec<_>>>()?
     } else {
-        vec![Frame::new(reader.decode()?.to_rgba8())]
+        // Non-animated source: bake in EXIF orientation like the still path.
+        let image = reader.decode()?.to_rgba8();
+        vec![Frame::new(crate::decode::orient_buffer(path, format, image))]
     };
     if frames.is_empty() {
         anyhow::bail!("{} has no image frames", path.display());
