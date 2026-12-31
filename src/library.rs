@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
 
-/// File extensions rustyview can open. Everything except SVG comes from the
-/// `image` crate features enabled in Cargo.toml; SVG is rasterized by resvg.
+/// File extensions rustyview can open. Most come from the `image` crate
+/// features enabled in Cargo.toml; SVG is rasterized by resvg, AVIF by
+/// gamut-avif and JPEG XL by the pure-Rust jxl decoder.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm",
-    "ppm", "pgm", "hdr", "qoi", "svg",
+    "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -24,6 +25,14 @@ pub fn is_svg(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+/// AVIF files are decoded by gamut-avif (the `image` crate cannot read them),
+/// so they need an explicit branch in the decode path.
+pub fn is_avif(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
 }
 
 /// Camera RAW extensions, decoded by rawler (view only — nothing is ever
@@ -246,6 +255,7 @@ pub fn format_label(path: &Path) -> String {
         .unwrap_or_default();
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" | "jfif" => "JPEG".to_string(),
+        "jxl" => "JPEG XL".to_string(),
         "" => "—".to_string(),
         other => other.to_uppercase(),
     }
@@ -330,5 +340,43 @@ mod tests {
         let path = std::env::temp_dir().join("rustyview-notsvg.svg");
         std::fs::write(&path, "not an svg at all").unwrap();
         assert_eq!(svg_dimensions(&path), None);
+    }
+
+    #[test]
+    fn new_codecs_are_recognized() {
+        assert!(is_image_path(Path::new("photo.avif")));
+        assert!(is_image_path(Path::new("photo.jxl")));
+        assert_eq!(format_label(Path::new("photo.avif")), "AVIF");
+        assert_eq!(format_label(Path::new("photo.jxl")), "JPEG XL");
+    }
+
+    /// A folder scan picks up AVIF and JPEG XL. JXL dimensions resolve at
+    /// scan time through the registered image-crate hook; AVIF dimensions do
+    /// not (the image crate cannot read AVIF), so they stay `None` here and
+    /// are fetched lazily when the image is viewed.
+    #[test]
+    fn scan_finds_avif_and_jxl() {
+        crate::decode::register_jxl_decoder();
+        let dir = std::env::temp_dir().join(format!("rustyview-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["sample.avif", "sample.jxl"] {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name),
+                dir.join(name),
+            )
+            .unwrap();
+        }
+        let library = Library::scan(dir.clone()).unwrap();
+        assert_eq!(library.entries.len(), 2);
+        let dimensions_of = |ext: &str| {
+            library
+                .entries
+                .iter()
+                .find(|entry| entry.path.extension().is_some_and(|e| e == ext))
+                .and_then(|entry| entry.dimensions)
+        };
+        assert_eq!(dimensions_of("jxl"), Some((16, 16)));
+        assert_eq!(dimensions_of("avif"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

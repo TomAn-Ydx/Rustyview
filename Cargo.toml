@@ -34,6 +34,10 @@ env_logger = "0.11"
 gpui-kit = "1.2"
 resvg = "0.51.0"
 rawler = "0.8.0"
+# AVIF and JPEG XL decoding, both pure Rust (no libavif/libjxl FFI).
+gamut-avif = "3.0"
+gamut-core = "4.0"
+jxl-image-rs-integration = "0.8"
 
 [profile.release]
 lto = "thin"

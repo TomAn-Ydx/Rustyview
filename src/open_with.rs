@@ -31,6 +31,8 @@ pub fn mime_type_for(path: &Path) -> Option<&'static str> {
         "ppm" => "image/x-portable-pixmap",
         "hdr" => "image/vnd.radiance",
         "qoi" => "image/qoi",
+        "avif" => "image/avif",
+        "jxl" => "image/jxl",
         "cr2" => "image/x-canon-cr2",
         "cr3" => "image/x-canon-cr3",
         "crw" => "image/x-canon-crw",

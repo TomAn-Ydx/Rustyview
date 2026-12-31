@@ -61,8 +61,9 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
   win on slow sources like camera RAW. Entries are keyed by file identity
   (path + mtime + size), the cache is capped at 1 GiB with oldest-first
   eviction, and any hiccup falls through to a plain decode
-- **Formats** — reads JPEG, PNG, WebP (still), GIF (animated), BMP, TIFF,
-  ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, SVG (static, rasterized with
+- **Formats** — reads JPEG, PNG, WebP (still and animated), GIF (animated),
+  AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
+  TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, SVG (static, rasterized with
   resvg, system fonts included) and camera RAW (CR2, CR3, NEF, NRW, ARW,
   SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via rawler — shows the embedded
   JPEG the camera stored, decoding the sensor data when none is; view
@@ -128,7 +129,7 @@ instead.
 | `src/main.rs` | thin binary entry point |
 | `src/lib.rs` | app wiring: actions, key bindings, window |
 | `src/viewer.rs` | the window: toolbar, canvas, pills, info cards, menu, toast |
-| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
+| `src/decode.rs` | file → `RenderImage` (rotation, flip, thumbnails, GIF/WebP animation frames) as a gpui `Asset`, so decoding happens off the main thread and is cached |
 | `src/cache.rs` | on-disk cache of decoded frames (`~/.cache/rustyview/`), keyed by file identity, size-capped with oldest-first eviction |
 | `src/library.rs` | folder scan + sorted image list |
 | `src/open_with.rs` | XDG desktop entries, MIME associations, icon theme lookup and launching for the Open With submenu |
@@ -140,7 +141,6 @@ instead.
 
 ## Roadmap (viewer and editing features not yet implemented)
 
-- AVIF / JPEG-XL decoding, animated WebP
 - Editing: set as wallpaper
 
 ## License

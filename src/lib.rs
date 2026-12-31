@@ -175,6 +175,10 @@ pub fn run(initial_path: Option<PathBuf>) {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            // Teach the `image` crate about JPEG XL before anything scans a
+            // folder, so `.jxl` files get dimensions and previews like any
+            // other format. Idempotent; decoding re-checks it anyway.
+            crate::decode::register_jxl_decoder();
             // gpui-kit components (zoom slider) need their global state,
             // including the component theme, initialized at entry.
             gpui_kit::component::init(cx);

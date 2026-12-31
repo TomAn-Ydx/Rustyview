@@ -1368,11 +1368,15 @@ impl Viewer {
                     async move { exif::load_info(&path) }
                 })
                 .await;
-            // RAW containers are invisible to the image-crate scanner, so
-            // grab the sensor dimensions from the raw header instead.
+            // RAW and AVIF containers are invisible to the image-crate
+            // scanner, so grab their dimensions from the format's own header.
             let dims = if library::is_raw(&path) {
                 cx.background_executor()
                     .spawn(async move { decode::raw_dimensions(&path).ok() })
+                    .await
+            } else if library::is_avif(&path) {
+                cx.background_executor()
+                    .spawn(async move { decode::avif_dimensions(&path).ok() })
                     .await
             } else {
                 None

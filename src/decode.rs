@@ -13,7 +13,11 @@ use anyhow::Context;
 use gpui::{App, Asset, RenderImage};
 use image::{AnimationDecoder, Frame, ImageFormat as EncodedFormat, ImageReader, RgbaImage};
 use image::codecs::gif::GifDecoder;
+use image::codecs::webp::WebPDecoder;
 use image::imageops;
+
+use gamut_avif::{AvifContainer, AvifDecoder};
+use gamut_core::DecodeImage;
 
 /// Cap on animated frames we decode, so a pathological GIF can't eat all RAM.
 const MAX_ANIMATION_FRAMES: usize = 500;
@@ -132,6 +136,7 @@ pub fn decode(request: &DecodeRequest) -> anyhow::Result<Arc<RenderImage>> {
 
 /// The decoded frames as stored on disk, before any request transforms.
 fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
+    register_jxl_decoder();
     if crate::library::is_raw(path) {
         let image = raw_display(path)?;
         return Ok(vec![Frame::new(image.to_rgba8())]);
@@ -139,8 +144,12 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     if crate::library::is_svg(path) {
         return Ok(vec![Frame::new(render_svg(path)?)]);
     }
+    if crate::library::is_avif(path) {
+        return Ok(vec![Frame::new(decode_avif(path)?)]);
+    }
     let reader = ImageReader::open(path)?;
-    if reader.format() == Some(EncodedFormat::Gif) {
+    let format = reader.format();
+    if format == Some(EncodedFormat::Gif) {
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         let decoder = GifDecoder::new(file)?;
         decoder
@@ -148,12 +157,72 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
             .take(MAX_ANIMATION_FRAMES)
             .collect::<image::ImageResult<Vec<_>>>()
             .map_err(Into::into)
+    } else if format == Some(EncodedFormat::WebP) && webp_is_animated(path) {
+        // Animated WebP: every frame is a full, already-composited canvas.
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        let decoder = WebPDecoder::new(file)?;
+        decoder
+            .into_frames()
+            .take(MAX_ANIMATION_FRAMES)
+            .collect::<image::ImageResult<Vec<_>>>()
+            .map_err(Into::into)
     } else {
-        let format = reader.format();
         let image = reader.decode()?.to_rgba8();
         // Cameras store JPEGs in sensor orientation and record the correct
         // one in an EXIF tag; honour it so the picture displays upright.
         Ok(vec![Frame::new(orient_buffer(path, format, image))])
+    }
+}
+
+/// Register the pure-Rust JPEG XL decoder with the `image` crate once per
+/// process, so `ImageReader`, `image::open` and `image::image_dimensions`
+/// recognise `.jxl` files (bare codestreams and containers alike) like any
+/// other format. Idempotent; safe to call from any thread.
+pub fn register_jxl_decoder() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        jxl_image_rs_integration::register_image_decoding_hook();
+    });
+}
+
+/// Decode an AVIF still image with the pure-Rust `gamut-avif` decoder. The
+/// decoder applies the file's `irot`/`imir` display transforms and alpha
+/// compositing itself, so the pixels come out upright and ready to show.
+fn decode_avif(path: &Path) -> anyhow::Result<RgbaImage> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let buf: gamut_core::ImageBuf<gamut_core::Rgba8> = AvifDecoder::new()
+        .decode_image(&bytes)
+        .map_err(|err| anyhow::anyhow!("AVIF decode failed: {err}"))?;
+    RgbaImage::from_raw(buf.width(), buf.height(), buf.into_samples())
+        .context("AVIF decoded to an inconsistent buffer")
+}
+
+/// AVIF dimensions from the container header alone — no AV1 decode. The
+/// `image` crate cannot read AVIF headers, so the info panel would otherwise
+/// show no resolution; this mirrors [`raw_dimensions`] for RAW files. Reports
+/// the coded frame size (AVIF `irot`/`imir` display transforms are rare and
+/// left as-is, matching how RAW sensor dimensions are reported).
+pub fn avif_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let container = AvifContainer::parse(&bytes)
+        .map_err(|err| anyhow::anyhow!("AVIF header parse failed: {err}"))?;
+    let item_id = container.image().primary_item().id();
+    let header = container
+        .av1_sequence_header(item_id)
+        .map_err(|err| anyhow::anyhow!("AVIF sequence header parse failed: {err}"))?;
+    Ok((header.max_frame_width, header.max_frame_height))
+}
+
+/// True when a WebP file carries an animation (more than one frame).
+fn webp_is_animated(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    match WebPDecoder::new(std::io::BufReader::new(file)) {
+        Ok(decoder) => decoder.has_animation(),
+        Err(_) => false,
     }
 }
 
@@ -617,6 +686,13 @@ impl Asset for ImageAsset {
 mod tests {
     use super::{DecodeRequest, decode};
 
+    /// Path to a small sample file shipped under `testdata/`.
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join(name)
+    }
+
     /// gpui renders `RenderImage` buffers as BGRA; a red pixel must come out
     /// as bytes [B, G, R, A] = [0, 0, 255, 255].
     #[test]
@@ -687,6 +763,59 @@ mod tests {
         assert_eq!(again.as_bytes(0).unwrap(), &[255, 128, 0, 255]);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 16×16 AVIF (left half red, right half blue) decodes through the
+    /// pure-Rust gamut-avif decoder to the right size and colours.
+    #[test]
+    fn decodes_avif_fixture() {
+        let frames = super::base_frames(&fixture("sample.avif")).unwrap();
+        assert_eq!(frames.len(), 1, "AVIF still is a single frame");
+        let img = frames[0].buffer();
+        assert_eq!(img.dimensions(), (16, 16));
+        let left = img.get_pixel(0, 0).0;
+        let right = img.get_pixel(15, 0).0;
+        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left half should be red, got {left:?}");
+        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right half should be blue, got {right:?}");
+    }
+
+    /// AVIF dimensions come from the container header without decoding.
+    #[test]
+    fn avif_dimensions_from_header() {
+        assert_eq!(super::avif_dimensions(&fixture("sample.avif")).unwrap(), (16, 16));
+    }
+
+    /// A lossless 16×16 JPEG XL decodes through the registered image-crate
+    /// hook to the right size and colours.
+    #[test]
+    fn decodes_jxl_fixture() {
+        let frames = super::base_frames(&fixture("sample.jxl")).unwrap();
+        assert_eq!(frames.len(), 1, "JPEG XL still is a single frame");
+        let img = frames[0].buffer();
+        assert_eq!(img.dimensions(), (16, 16));
+        let left = img.get_pixel(0, 0).0;
+        let right = img.get_pixel(15, 0).0;
+        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left half should be red, got {left:?}");
+        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right half should be blue, got {right:?}");
+    }
+
+    /// An animated WebP yields one frame per animation frame, each a full
+    /// composited canvas, with a positive display delay.
+    #[test]
+    fn decodes_animated_webp_fixture() {
+        let path = fixture("sample-animated.webp");
+        assert!(super::webp_is_animated(&path), "fixture should be animated");
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 2, "two animation frames");
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (16, 16));
+            assert!(frame.delay().numer_denom_ms().0 > 0, "frame should have a delay");
+        }
+        // Frame 0 is solid red, frame 1 solid blue.
+        let first = frames[0].buffer().get_pixel(0, 0).0;
+        let second = frames[1].buffer().get_pixel(0, 0).0;
+        assert!(first[0] > 200 && first[1] < 60 && first[2] < 60, "frame 0 should be red, got {first:?}");
+        assert!(second[2] > 200 && second[0] < 60 && second[1] < 60, "frame 1 should be blue, got {second:?}");
     }
 
     /// The in-memory transform used for rotate/flip edits must produce
