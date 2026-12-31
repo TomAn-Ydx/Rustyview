@@ -54,8 +54,8 @@ runtime, which Flatpak fetches automatically if missing.
 - **Viewer canvas** — fit-to-window / actual size / continuous zoom (mouse
   wheel, touchpad scroll or pinch — all anchored on the cursor / pinch
   centre — or the zoom pill), pan by dragging, 90° rotation, horizontal
-  flip, animated GIF playback; images that fit the window open at 100% and
-  larger ones are shrunk to fit
+  flip, animated GIF / WebP / PNG playback; images that fit the window
+  open at 100% and larger ones are shrunk to fit
 - **Upright camera photos** — JPEGs are decoded with their EXIF orientation
   tag applied, so shots taken in portrait or flipped display the way they
   were meant to; the same upright pixels feed the crop editor, the clipboard
