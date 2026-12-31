@@ -9,6 +9,44 @@ pure-Rust crates (`image`, `kamadak-exif`), rendered by a single Rust UI stack.
 
 ![Rustyview in its light theme with the info panel open](docs/screenshot.png)
 
+## Install
+
+Prebuilt packages for every release are on the
+[releases page](https://github.com/TomAn-Ydx/Rustyview/releases). Pick your
+distribution and copy & paste the commands:
+
+**Debian / Ubuntu (and derivatives)**
+
+```sh
+wget https://github.com/TomAn-Ydx/Rustyview/releases/download/v0.2.0/rustyview_0.2.0-1_amd64.deb
+sudo apt install ./rustyview_0.2.0-1_amd64.deb
+```
+
+**Fedora / RHEL / AlmaLinux / Rocky / openSUSE**
+
+```sh
+wget https://github.com/TomAn-Ydx/Rustyview/releases/download/v0.2.0/rustyview-0.2.0-1.x86_64.rpm
+sudo dnf install ./rustyview-0.2.0-1.x86_64.rpm   # openSUSE: sudo zypper install ./…
+```
+
+**Arch Linux / CachyOS / Manjaro**
+
+```sh
+wget https://github.com/TomAn-Ydx/Rustyview/releases/download/v0.2.0/rustyview-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rustyview-0.2.0-1-x86_64.pkg.tar.zst
+```
+
+**Flatpak (any distribution)**
+
+```sh
+wget https://github.com/TomAn-Ydx/Rustyview/releases/download/v0.2.0/rustyview-0.2.0-x86_64.flatpak
+flatpak install --user ./rustyview-0.2.0-x86_64.flatpak
+```
+
+The `.deb` and `.rpm` packages need glibc ≥ 2.39 (Ubuntu 24.04+, Fedora 40+,
+Debian 13+). The Flatpak bundle uses the `org.freedesktop.Platform//25.08`
+runtime, which Flatpak fetches automatically if missing.
+
 ## Features
 
 - **Toolbar** under the native titlebar: open folder, fullscreen, light/dark

@@ -3542,7 +3542,9 @@ fn render_about(theme: &Theme) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Rustyview 0.1.0"))
+        .child(div()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(format!("Rustyview {}", env!("CARGO_PKG_VERSION"))))
         .child(
             div()
                 .text_sm()
