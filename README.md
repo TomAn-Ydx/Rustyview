@@ -137,8 +137,7 @@ instead.
 
 ## License
 
-MIT
+Apache-2.0
 
 Third-party dependencies keep their own licenses — notably `rawler`
-(camera RAW decoding) is LGPL-2.1, which only matters if rustyview is
-ever distributed.
+(camera RAW decoding) is LGPL-2.1.
