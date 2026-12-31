@@ -25,8 +25,7 @@ use std::collections::HashMap;
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{Delay, Frame, RgbaImage};
@@ -135,7 +134,22 @@ pub fn store_in(dir: &Path, path: &Path, mtime: Option<SystemTime>, size: u64, f
     let Some(file) = cache_path_in(dir, path, mtime, size) else {
         return;
     };
-    if std::fs::create_dir_all(dir).is_err() || std::fs::write(&file, &data).is_err() {
+    // Write to a unique temporary name, then rename into place. Rename is
+    // atomic, so a concurrent reader sees either the old entry or the new
+    // one — never a half-written file (two threads storing the same key,
+    // or a store racing a load, used to be able to interleave there).
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = file.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::create_dir_all(dir).is_err() || std::fs::write(&tmp, &data).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
         return;
     }
     evict_if_needed(dir, data.len() as u64);
