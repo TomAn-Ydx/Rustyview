@@ -151,6 +151,9 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     if crate::library::is_psd(path) {
         return Ok(vec![Frame::new(decode_psd(path)?)]);
     }
+    if crate::library::is_heic(path) {
+        return Ok(vec![Frame::new(decode_heic(path)?)]);
+    }
     let reader = ImageReader::open(path)?;
     let format = reader.format();
     if format == Some(EncodedFormat::Gif) {
@@ -290,6 +293,36 @@ pub fn psd_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
     let height = u32::from_be_bytes([buf[14], buf[15], buf[16], buf[17]]);
     let width = u32::from_be_bytes([buf[18], buf[19], buf[20], buf[21]]);
     Ok((width, height))
+}
+
+/// Decode a HEIC/HEIF still image with the pure-Rust `heic-rs` decoder. It
+/// applies the file's `clap`/`irot`/`imir` display transforms, composites
+/// grid tiles (how phones store large photos) and converts 10-bit YCbCr
+/// itself, so the pixels come out upright and ready to show. The decoder's
+/// own pixel ceiling (256 MP by default) guards against tiny files asking
+/// for enormous allocations.
+fn decode_heic(path: &Path) -> anyhow::Result<RgbaImage> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let options = heic_rs::DecodeOptions {
+        layout: heic_rs::PixelLayout::Rgba8,
+        ..Default::default()
+    };
+    let image = heic_rs::decode(&bytes, &options)
+        .map_err(|err| anyhow::anyhow!("HEIC decode failed: {err}"))?;
+    RgbaImage::from_raw(image.width, image.height, image.data)
+        .context("HEIC decoded to an inconsistent buffer")
+}
+
+/// HEIC dimensions without decoding pixels — for the info panel's lazy
+/// probe, mirroring [`avif_dimensions`]. The image crate cannot read HEIC,
+/// so folder scans leave the dimensions `None` until the image is viewed.
+pub fn heic_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let info = heic_rs::probe(&bytes)
+        .map_err(|err| anyhow::anyhow!("HEIC probe failed: {err}"))?;
+    Ok((info.width, info.height))
 }
 
 /// [`base_frames`], backed by the on-disk cache in [`crate::cache`]. A second
@@ -986,6 +1019,21 @@ mod tests {
         use image::GenericImageView;
         // 16x16: red left half, blue right half (see testdata/sample.dds).
         let image = image::open(fixture("sample.dds")).unwrap();
+        assert_eq!(image.dimensions(), (16, 16));
+        let left = image.get_pixel(2, 8).0;
+        let right = image.get_pixel(13, 8).0;
+        assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left should be red, got {left:?}");
+        assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right should be blue, got {right:?}");
+    }
+
+    #[test]
+    fn decodes_heic_fixture() {
+        // 16x16: red left half, blue right half (see testdata/sample.heic).
+        let path = fixture("sample.heic");
+        assert_eq!(super::heic_dimensions(&path).unwrap(), (16, 16));
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 1, "a HEIC still has one frame");
+        let image = frames[0].buffer();
         assert_eq!(image.dimensions(), (16, 16));
         let left = image.get_pixel(2, 8).0;
         let right = image.get_pixel(13, 8).0;

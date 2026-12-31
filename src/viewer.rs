@@ -1423,6 +1423,10 @@ impl Viewer {
                 cx.background_executor()
                     .spawn(async move { decode::psd_dimensions(&path).ok() })
                     .await
+            } else if library::is_heic(&path) {
+                cx.background_executor()
+                    .spawn(async move { decode::heic_dimensions(&path).ok() })
+                    .await
             } else {
                 None
             };
