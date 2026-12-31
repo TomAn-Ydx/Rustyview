@@ -154,6 +154,9 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     if crate::library::is_heic(path) {
         return Ok(vec![Frame::new(decode_heic(path)?)]);
     }
+    if crate::library::is_jpeg2000(path) {
+        return Ok(vec![Frame::new(decode_jpeg2000(path)?)]);
+    }
     let reader = ImageReader::open(path)?;
     let format = reader.format();
     if format == Some(EncodedFormat::Gif) {
@@ -322,6 +325,31 @@ pub fn heic_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
         .with_context(|| format!("cannot read {}", path.display()))?;
     let info = heic_rs::probe(&bytes)
         .map_err(|err| anyhow::anyhow!("HEIC probe failed: {err}"))?;
+    Ok((info.width, info.height))
+}
+
+/// Decode a JPEG 2000 codestream or JP2/JPH file with the pure-Rust
+/// `oxideav-jpeg2000` decoder — a clean-room T.800 (Part 1) plus HTJ2K
+/// implementation. Both container shapes the decoder accepts (bare
+/// codestream and JP2 file) flow through the same call; it sniffs the
+/// framing itself.
+fn decode_jpeg2000(path: &Path) -> anyhow::Result<RgbaImage> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let image = oxideav_jpeg2000::decode_rgba8(&bytes)
+        .map_err(|err| anyhow::anyhow!("JPEG 2000 decode failed: {err}"))?;
+    RgbaImage::from_raw(image.width, image.height, image.data)
+        .context("JPEG 2000 decoded to an inconsistent buffer")
+}
+
+/// JPEG 2000 dimensions from the SIZ header alone — for the info panel's
+/// lazy probe. The image crate cannot read JPEG 2000, so folder scans leave
+/// the dimensions `None` until the image is viewed.
+pub fn jpeg2000_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let info = oxideav_jpeg2000::info(&bytes)
+        .map_err(|err| anyhow::anyhow!("JPEG 2000 probe failed: {err}"))?;
     Ok((info.width, info.height))
 }
 
@@ -1039,6 +1067,41 @@ mod tests {
         let right = image.get_pixel(13, 8).0;
         assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "left should be red, got {left:?}");
         assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "right should be blue, got {right:?}");
+    }
+
+    #[test]
+    fn decodes_jpeg2000_fixtures() {
+        // 16x16: red left half, blue right half — both the JP2 container
+        // and the bare codestream.
+        for name in ["sample.jp2", "sample.j2k"] {
+            let image = super::decode_jpeg2000(&fixture(name)).unwrap();
+            assert_eq!((image.width(), image.height()), (16, 16), "{name}");
+            let left = image.get_pixel(2, 8).0;
+            let right = image.get_pixel(13, 8).0;
+            assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "{name} left should be red, got {left:?}");
+            assert!(right[2] > 200 && right[0] < 60 && right[1] < 60, "{name} right should be blue, got {right:?}");
+        }
+        assert_eq!(
+            super::jpeg2000_dimensions(&fixture("sample.jp2")).unwrap(),
+            (16, 16)
+        );
+    }
+
+    /// Differential validation against OpenJPEG: `sample-gradient.jp2` is
+    /// a lossless (5-3 reversible) encoding of `sample-gradient-src.png`
+    /// made with `opj_compress`, and `opj_decompress` reproduces the source
+    /// bit-exactly. The pure-Rust decoder must reconstruct the same pixels
+    /// — a young codec earns its trust by matching the reference.
+    #[test]
+    fn jpeg2000_decode_matches_openjpeg_lossless_roundtrip() {
+        let decoded = super::decode_jpeg2000(&fixture("sample-gradient.jp2")).unwrap();
+        let source = image::open(fixture("sample-gradient-src.png"))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), source.dimensions());
+        for (i, (dp, sp)) in decoded.pixels().zip(source.pixels()).enumerate() {
+            assert_eq!(dp, sp, "pixel {i} mismatch");
+        }
     }
 
     /// The in-memory transform used for rotate/flip edits must produce

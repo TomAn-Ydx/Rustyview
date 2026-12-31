@@ -108,9 +108,10 @@ runtime, which Flatpak fetches automatically if missing.
   animated), GIF (animated),
   AVIF and JPEG XL (both decoded in pure Rust — no libavif/libjxl), BMP,
   TIFF, ICO, TGA, PNM/PBM/PPM/PGM, HDR, QOI, PSD (the flattened composite
-  Photoshop stores alongside the layers; view only), DDS and HEIC/HEIF
-  (view only; HEIC decoding is pure Rust, but like every HEVC decoder it
-  carries no HEVC patent licence),
+  Photoshop stores alongside the layers; view only), DDS, HEIC/HEIF and
+  JPEG 2000 (JP2/J2K/JPH; view only — HEIC and JPEG 2000 decoding are
+  pure Rust, but like every HEVC decoder HEIC carries no HEVC patent
+  licence),
   SVG (static, rasterized with resvg, system fonts included) and camera RAW
   (CR2, CR3, NEF, NRW, ARW, SRW, IIQ, RAF, RW2, ORF, PEF, DNG, … via
   rawler — shows the embedded JPEG the camera stored, decoding the sensor
@@ -190,8 +191,8 @@ instead.
 
 ## Roadmap
 
-0.3 in progress — PSD, animated PNG (APNG), DDS and HEIC/HEIF support are
-done; up next: JPEG 2000, through a pure-Rust decoder.
+All 0.3 items are done — PSD, animated PNG (APNG), DDS, HEIC/HEIF and
+JPEG 2000, every one through a pure-Rust decoder.
 
 ## License
 

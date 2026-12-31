@@ -45,6 +45,7 @@ url = "2.5"
 # Adobe Photoshop documents (flattened composite view), pure Rust.
 psd = "0.3"
 heic-rs = "0.2"
+oxideav-jpeg2000 = { version = "0.0.22", default-features = false }
 
 [profile.release]
 lto = "thin"

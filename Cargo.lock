@@ -5632,6 +5632,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-jpeg2000"
+version = "0.0.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aa08f764d5f2ec02922aa12f6354a292d4adf31c05ccf2b1e53d1cde6092145"
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6981,6 +6987,7 @@ dependencies = [
  "jxl-image-rs-integration",
  "kamadak-exif",
  "log",
+ "oxideav-jpeg2000",
  "psd",
  "rawler",
  "resvg 0.51.0",

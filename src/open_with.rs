@@ -38,6 +38,8 @@ pub fn mime_type_for(path: &Path) -> Option<&'static str> {
         "dds" => "image/vnd.ms-dds",
         "heic" => "image/heic",
         "heif" => "image/heif",
+        "jp2" | "j2c" | "jpf" | "jpc" => "image/jp2",
+        "j2k" | "jph" => "image/j2k",
         "cr2" => "image/x-canon-cr2",
         "cr3" => "image/x-canon-cr3",
         "crw" => "image/x-canon-crw",

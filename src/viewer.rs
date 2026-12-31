@@ -1427,6 +1427,10 @@ impl Viewer {
                 cx.background_executor()
                     .spawn(async move { decode::heic_dimensions(&path).ok() })
                     .await
+            } else if library::is_jpeg2000(&path) {
+                cx.background_executor()
+                    .spawn(async move { decode::jpeg2000_dimensions(&path).ok() })
+                    .await
             } else {
                 None
             };

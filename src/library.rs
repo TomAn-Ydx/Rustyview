@@ -6,12 +6,12 @@ use gpui::SharedString;
 
 /// File extensions rustyview can open. Most come from the `image` crate
 /// features enabled in Cargo.toml; SVG is rasterized by resvg, AVIF by
-/// gamut-avif, JPEG XL by the pure-Rust jxl decoder, PSD by the psd crate
-/// and HEIC/HEIF by heic-rs.
+/// gamut-avif, JPEG XL by the pure-Rust jxl decoder, PSD by the psd crate,
+/// HEIC/HEIF by heic-rs and JPEG 2000 by oxideav-jpeg2000.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga",
     "pnm", "pbm", "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd", "dds", "heic",
-    "heif",
+    "heif", "jp2", "j2k", "j2c", "jph", "jpf", "jpc",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -52,6 +52,21 @@ pub fn is_heic(path: &Path) -> bool {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
             ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
+        })
+}
+
+/// JPEG 2000 files are decoded by the `oxideav-jpeg2000` crate (the `image`
+/// crate cannot read them), so they need an explicit branch in the decode
+/// path. Covers the JP2/JPH file containers and the bare-codestream
+/// extensions.
+pub fn is_jpeg2000(path: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &["jp2", "j2k", "j2c", "jph", "jpf", "jpc"];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
         })
 }
 
@@ -371,6 +386,9 @@ mod tests {
         assert!(is_image_path(Path::new("photo.dds")));
         assert!(is_image_path(Path::new("photo.heic")));
         assert!(is_image_path(Path::new("photo.heif")));
+        assert!(is_image_path(Path::new("photo.jp2")));
+        assert!(is_image_path(Path::new("photo.j2k")));
+        assert!(is_jpeg2000(Path::new("photo.JP2")));
         assert!(is_heic(Path::new("photo.HEIC")));
         assert!(is_psd(Path::new("photo.PSD")));
         assert_eq!(format_label(Path::new("photo.avif")), "AVIF");
@@ -380,6 +398,7 @@ mod tests {
         assert_eq!(format_label(Path::new("photo.dds")), "DDS");
         assert_eq!(format_label(Path::new("photo.heic")), "HEIC");
         assert_eq!(format_label(Path::new("photo.heif")), "HEIF");
+        assert_eq!(format_label(Path::new("photo.jp2")), "JP2");
     }
 
     /// A folder scan picks up AVIF and JPEG XL. JXL dimensions resolve at
