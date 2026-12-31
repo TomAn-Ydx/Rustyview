@@ -1409,7 +1409,7 @@ impl Viewer {
                     async move { exif::load_info(&path) }
                 })
                 .await;
-            // RAW and AVIF containers are invisible to the image-crate
+            // RAW, AVIF and PSD containers are invisible to the image-crate
             // scanner, so grab their dimensions from the format's own header.
             let dims = if library::is_raw(&path) {
                 cx.background_executor()
@@ -1418,6 +1418,10 @@ impl Viewer {
             } else if library::is_avif(&path) {
                 cx.background_executor()
                     .spawn(async move { decode::avif_dimensions(&path).ok() })
+                    .await
+            } else if library::is_psd(&path) {
+                cx.background_executor()
+                    .spawn(async move { decode::psd_dimensions(&path).ok() })
                     .await
             } else {
                 None

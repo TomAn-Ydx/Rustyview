@@ -147,6 +147,9 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     if crate::library::is_avif(path) {
         return Ok(vec![Frame::new(decode_avif(path)?)]);
     }
+    if crate::library::is_psd(path) {
+        return Ok(vec![Frame::new(decode_psd(path)?)]);
+    }
     let reader = ImageReader::open(path)?;
     let format = reader.format();
     if format == Some(EncodedFormat::Gif) {
@@ -224,6 +227,45 @@ fn webp_is_animated(path: &Path) -> bool {
         Ok(decoder) => decoder.has_animation(),
         Err(_) => false,
     }
+}
+
+/// Decode a Photoshop document with the pure-Rust `psd` crate. Shows the
+/// flattened composite — the merged picture Photoshop stores alongside the
+/// layers — rather than re-composing the layers themselves.
+///
+/// The crate panics (`unimplemented!`) on ZIP-compressed layers and
+/// composites — a real option in Photoshop's save dialog — and may panic on
+/// other input it does not handle, so every parse step is wrapped: a bad or
+/// unusual file becomes a clean error instead of taking the viewer down.
+fn decode_psd(path: &Path) -> anyhow::Result<RgbaImage> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let psd = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        psd::Psd::from_bytes(&bytes)
+    }))
+    .map_err(|_| anyhow::anyhow!("PSD has unsupported or corrupt sections"))?
+    .map_err(|err| anyhow::anyhow!("PSD parse failed: {err}"))?;
+    let (width, height) = (psd.width(), psd.height());
+    let rgba = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || psd.rgba()))
+        .map_err(|_| anyhow::anyhow!("PSD pixel generation failed"))?;
+    RgbaImage::from_raw(width, height, rgba).context("PSD decoded to an inconsistent buffer")
+}
+
+/// PSD dimensions from the 26-byte file header — no decoding, mirroring
+/// [`avif_dimensions`] for the info panel's lazy probe. The header layout
+/// is fixed: signature, version, reserved, channels, height, width, depth,
+/// colour mode — height and width are big-endian u32 at offsets 14/18.
+pub fn psd_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
+    use std::io::Read;
+    let mut buf = [0u8; 26];
+    std::fs::File::open(path)
+        .with_context(|| format!("cannot read {}", path.display()))?
+        .read_exact(&mut buf)
+        .context("PSD file too short for a header")?;
+    anyhow::ensure!(&buf[0..4] == b"8BPS", "not a PSD file");
+    let height = u32::from_be_bytes([buf[14], buf[15], buf[16], buf[17]]);
+    let width = u32::from_be_bytes([buf[18], buf[19], buf[20], buf[21]]);
+    Ok((width, height))
 }
 
 /// [`base_frames`], backed by the on-disk cache in [`crate::cache`]. A second
@@ -691,6 +733,86 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("testdata")
             .join(name)
+    }
+
+    /// Writes a minimal, valid PSD by hand: RGB + alpha, empty layer and
+    /// resource sections, and the composite given as planar channel data.
+    /// ImageMagick's PSD writer produces files not even it can read back,
+    /// so fixtures are built here instead of shelling out.
+    fn write_minimal_psd(path: &std::path::Path, width: u32, height: u32, rgba: &[u8], compression: u16) {
+        let mut bytes = Vec::new();
+        // File header (26 bytes).
+        bytes.extend_from_slice(b"8BPS");
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // version: PSD
+        bytes.extend_from_slice(&[0u8; 6]); // reserved
+        bytes.extend_from_slice(&4u16.to_be_bytes()); // channels: RGB + alpha
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&8u16.to_be_bytes()); // depth: bits per channel
+        bytes.extend_from_slice(&3u16.to_be_bytes()); // colour mode: RGB
+        // Colour mode data, image resources and layer/mask sections: empty.
+        // A zero-length layer section is the crate's fast path for "no layers".
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        // Image data: compression marker, then planar R, G, B, A planes.
+        bytes.extend_from_slice(&compression.to_be_bytes());
+        let count = (width * height) as usize;
+        for channel in 0..4 {
+            for pixel in 0..count {
+                bytes.push(rgba[pixel * 4 + channel]);
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn temp_psd(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("rustyview-psd-{}-{name}.psd", std::process::id()))
+    }
+
+    #[test]
+    fn decodes_psd_fixture() {
+        // 16x16: transparent corner, red left half, blue right half.
+        let mut pixels = vec![[255u8, 0, 0, 255]; 16 * 16];
+        for row in pixels.chunks_mut(16) {
+            for px in &mut row[8..] {
+                *px = [0, 0, 255, 255];
+            }
+        }
+        pixels[0] = [0, 0, 0, 0];
+        let flat: Vec<u8> = pixels.iter().flatten().copied().collect();
+        let path = temp_psd("sample");
+        write_minimal_psd(&path, 16, 16, &flat, 0);
+
+        let image = super::decode_psd(&path).unwrap();
+        assert_eq!((image.width(), image.height()), (16, 16));
+        assert_eq!(image.get_pixel(0, 0), &image::Rgba([0, 0, 0, 0]));
+        assert_eq!(image.get_pixel(7, 8), &image::Rgba([255, 0, 0, 255]));
+        assert_eq!(image.get_pixel(8, 8), &image::Rgba([0, 0, 255, 255]));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn psd_with_zip_compression_fails_cleanly() {
+        // The psd crate panics on ZIP compression (marker 2) instead of
+        // reporting an error; decode_psd must contain that panic.
+        let flat = vec![0u8; 16 * 16 * 4];
+        let path = temp_psd("zip");
+        write_minimal_psd(&path, 16, 16, &flat, 2);
+        assert!(super::decode_psd(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn psd_dimensions_come_from_the_header() {
+        let flat = vec![0u8; 4 * 7 * 4];
+        let path = temp_psd("dims");
+        write_minimal_psd(&path, 4, 7, &flat, 0);
+        assert_eq!(super::psd_dimensions(&path).unwrap(), (4, 7));
+
+        std::fs::write(&path, b"not a psd file at all, really").unwrap();
+        assert!(super::psd_dimensions(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     /// gpui renders `RenderImage` buffers as BGRA; a red pixel must come out

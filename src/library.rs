@@ -6,10 +6,10 @@ use gpui::SharedString;
 
 /// File extensions rustyview can open. Most come from the `image` crate
 /// features enabled in Cargo.toml; SVG is rasterized by resvg, AVIF by
-/// gamut-avif and JPEG XL by the pure-Rust jxl decoder.
+/// gamut-avif, JPEG XL by the pure-Rust jxl decoder and PSD by the psd crate.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm",
-    "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl",
+    "ppm", "pgm", "hdr", "qoi", "svg", "avif", "jxl", "psd",
 ];
 
 pub fn is_image_path(path: &Path) -> bool {
@@ -33,6 +33,14 @@ pub fn is_avif(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+}
+
+/// PSD files are decoded by the `psd` crate (the `image` crate cannot read
+/// them), so they need an explicit branch in the decode path.
+pub fn is_psd(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("psd"))
 }
 
 /// Camera RAW extensions, decoded by rawler (view only — nothing is ever
@@ -346,8 +354,11 @@ mod tests {
     fn new_codecs_are_recognized() {
         assert!(is_image_path(Path::new("photo.avif")));
         assert!(is_image_path(Path::new("photo.jxl")));
+        assert!(is_image_path(Path::new("photo.psd")));
+        assert!(is_psd(Path::new("photo.PSD")));
         assert_eq!(format_label(Path::new("photo.avif")), "AVIF");
         assert_eq!(format_label(Path::new("photo.jxl")), "JPEG XL");
+        assert_eq!(format_label(Path::new("photo.psd")), "PSD");
     }
 
     /// A folder scan picks up AVIF and JPEG XL. JXL dimensions resolve at

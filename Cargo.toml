@@ -1,6 +1,6 @@
 [package]
 name = "rustyview"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A pure-Rust image viewer inspired by the GNOME Image Viewer, built on gpui"
 license = "Apache-2.0"
@@ -41,6 +41,8 @@ jxl-image-rs-integration = "0.8"
 # file:// URI encoding for "set as wallpaper"; already in the tree via
 # other deps, so this adds no new compiles.
 url = "2.5"
+# Adobe Photoshop documents (flattened composite view), pure Rust.
+psd = "0.3"
 
 [profile.release]
 lto = "thin"

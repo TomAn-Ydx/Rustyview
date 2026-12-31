@@ -6143,6 +6143,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psd"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a25f9b8cfffd65d911baf31a033239f7a0facb755faa2481575b70db5dc9195"
+dependencies = [
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6948,7 +6957,7 @@ dependencies = [
 
 [[package]]
 name = "rustyview"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6962,6 +6971,7 @@ dependencies = [
  "jxl-image-rs-integration",
  "kamadak-exif",
  "log",
+ "psd",
  "rawler",
  "resvg 0.51.0",
  "rfd",
