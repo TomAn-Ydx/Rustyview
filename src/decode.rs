@@ -159,7 +159,7 @@ fn base_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
         return Ok(vec![Frame::new(decode_psd(path)?)]);
     }
     if crate::library::is_heic(path) {
-        return Ok(vec![Frame::new(decode_heic(path)?)]);
+        return decode_heic_frames(path);
     }
     if crate::library::is_jpeg2000(path) {
         return Ok(vec![Frame::new(decode_jpeg2000(path)?)]);
@@ -372,20 +372,48 @@ pub fn psd_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
     Ok((width, height))
 }
 
-/// Decode a HEIC/HEIF still image with the pure-Rust `heic-rs` decoder. It
-/// applies the file's `clap`/`irot`/`imir` display transforms, composites
-/// grid tiles (how phones store large photos) and converts 10-bit YCbCr
-/// itself, so the pixels come out upright and ready to show. The decoder's
-/// own pixel ceiling (256 MP by default) guards against tiny files asking
-/// for enormous allocations.
-fn decode_heic(path: &Path) -> anyhow::Result<RgbaImage> {
+/// Decode a HEIC/HEIF file into frames with the pure-Rust `heic-rs`
+/// decoder. It applies the file's `clap`/`irot`/`imir` display transforms,
+/// composites grid tiles (how phones store large photos) and converts
+/// 10-bit YCbCr itself, so the pixels come out upright and ready to show.
+/// The decoder's own pixel ceiling (256 MP by default) guards against tiny
+/// files asking for enormous allocations.
+///
+/// A file with a single displayable image — the normal case, and what
+/// Apple's gain-map HDR photos reduce to, since the gain map is an
+/// auxiliary item — is one frame. A file with more is a **sequence**: every
+/// displayable image in `iinf` order becomes a frame (thumbnails, aux
+/// images and grid tiles are filtered out by `heic_rs::images`). HEIF
+/// carries no per-frame timing, so sequence frames get a 100 ms default —
+/// the same one duration-less JPEG XL frames use.
+fn decode_heic_frames(path: &Path) -> anyhow::Result<Vec<Frame>> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let options = heic_rs::DecodeOptions {
         layout: heic_rs::PixelLayout::Rgba8,
         ..Default::default()
     };
-    let image = heic_rs::decode(&bytes, &options)
-        .map_err(|err| anyhow::anyhow!("HEIC decode failed: {err}"))?;
+    let ids = heic_rs::images(&bytes).map_err(|err| anyhow::anyhow!("HEIC probe failed: {err}"))?;
+    if ids.len() <= 1 {
+        // The primary image, resolved internally — exactly the old path.
+        let image = heic_rs::decode(&bytes, &options)
+            .map_err(|err| anyhow::anyhow!("HEIC decode failed: {err}"))?;
+        return Ok(vec![Frame::new(heic_image_to_rgba(image)?)]);
+    }
+    let mut frames = Vec::new();
+    for id in ids.iter().take(MAX_ANIMATION_FRAMES) {
+        let image = heic_rs::decode_image(&bytes, *id, &options)
+            .map_err(|err| anyhow::anyhow!("HEIC decode failed (item {id}): {err}"))?;
+        frames.push(Frame::from_parts(
+            heic_image_to_rgba(image)?,
+            0,
+            0,
+            image::Delay::from_numer_denom_ms(100, 1),
+        ));
+    }
+    Ok(frames)
+}
+
+fn heic_image_to_rgba(image: heic_rs::Image) -> anyhow::Result<RgbaImage> {
     RgbaImage::from_raw(image.width, image.height, image.data)
         .context("HEIC decoded to an inconsistent buffer")
 }
@@ -1464,6 +1492,44 @@ mod tests {
             second[2] > 200 && second[0] < 60 && second[1] < 60,
             "frame 1 should be blue, got {second:?}"
         );
+    }
+
+    /// A multi-image HEIF is a sequence: every displayable image plays as a
+    /// frame, with the 100 ms default delay HEIF's lack of timing forces.
+    #[test]
+    fn decodes_heic_sequence_fixture() {
+        let path = fixture("sample-sequence.heic");
+        // sanity: heic-rs sees two displayable images in this file
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(heic_rs::images(&bytes).unwrap().len(), 2);
+        let frames = super::base_frames(&path).unwrap();
+        assert_eq!(frames.len(), 2, "two sequence frames");
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (16, 16));
+            assert_eq!(frame.delay().numer_denom_ms(), (100, 1));
+        }
+        // Frame 0 is red, frame 1 blue (the encoder's input order).
+        let first = frames[0].buffer().get_pixel(0, 0).0;
+        let second = frames[1].buffer().get_pixel(0, 0).0;
+        assert!(
+            first[0] > 200 && first[1] < 60 && first[2] < 60,
+            "frame 0 should be red, got {first:?}"
+        );
+        assert!(
+            second[2] > 200 && second[0] < 60 && second[1] < 60,
+            "frame 1 should be blue, got {second:?}"
+        );
+    }
+
+    /// A plain single-image HEIC stays one frame — the sequence path must
+    /// not fire for the normal case (this is also what Apple's gain-map
+    /// HDR photos reduce to, the gain map being an auxiliary item).
+    #[test]
+    fn heic_still_is_a_single_frame() {
+        let bytes = std::fs::read(fixture("sample.heic")).unwrap();
+        assert_eq!(heic_rs::images(&bytes).unwrap().len(), 1);
+        let frames = super::base_frames(&fixture("sample.heic")).unwrap();
+        assert_eq!(frames.len(), 1);
     }
 
     #[test]
