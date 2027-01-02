@@ -1,0 +1,19 @@
+[package]
+name = "taskmanager"
+version = "0.1.0"
+edition = "2021"
+description = "A Windows Task Manager-inspired interface built with GPUI and gpui-kit"
+license = "MIT"
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", default-features = false, features = ["wayland", "x11"] }
+gpui-kit = "1.2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
